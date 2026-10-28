@@ -912,3 +912,46 @@ def add_worktree(repo, target_branch, path=None):
             f'"{target_branch}": {exc}') from exc
 
     return True
+
+
+def remove_worktree(repo, path, force=False):
+    target = Path(path).expanduser().resolve()
+    if (repo.worktree is not None
+            and target == Path(repo.worktree).resolve()):
+        raise ValueError("cannot remove the current worktree")
+
+    target_dothm = target / ".hm"
+    if not target_dothm.is_dir():
+        raise FileNotFoundError(f'"{target}" is not a hallmark worktree')
+
+    main_dothm = Path(repo.dothm.common_dir).resolve().parent
+    if target_dothm.resolve() == main_dothm:
+        raise ValueError("cannot remove the main worktree of the repository")
+
+    if not force:
+        snapshot = type(repo)(target).status()
+        unsaved = (
+            snapshot["worktree"]["modified"]
+            or snapshot["worktree"]["deleted"]
+            or snapshot["staged"]["state"]
+            or snapshot["untracked"])
+        if unsaved:
+            raise RuntimeError(
+                f'worktree "{target}" has uncommitted or untracked files; '
+                "commit them or use force to discard them")
+
+    try:
+        repo.dothm.git.worktree("remove", "--force", str(target_dothm))
+    except GitCommandError as exc:
+        raise RuntimeError(
+            f'failed to remove worktree "{target}": {exc}') from exc
+
+    rmtree(target, ignore_errors=True)
+    return True
+
+
+def prune_worktrees(repo):
+    before = {str(entry["dothm"]) for entry in list_worktrees(repo)}
+    repo.dothm.git.worktree("prune")
+    after = {str(entry["dothm"]) for entry in list_worktrees(repo)}
+    return sorted(before - after)

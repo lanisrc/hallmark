@@ -34,7 +34,8 @@ from git.exc import GitCommandError
 
 from .branches import (
     checkout, checkout_folders, create_branch, current_branch, current_commit,
-    add_worktree, list_worktrees, recover_interrupted_checkout)
+    add_worktree, list_worktrees, remove_worktree, prune_worktrees,
+    recover_interrupted_checkout)
 from ..remote.add import add_remote
 from .dothm import Dothm
 from .catalog import catalog_rows
@@ -1232,6 +1233,37 @@ class Repo:
             CheckoutError: If the checkout cannot be completed safely.
         '''
         return checkout(self, target_branch)
+
+    def remove_worktree(
+        self,
+        path: Union[Path, str],
+        force: bool = False,
+    ) -> bool:
+        '''
+        Remove a linked worktree and delete its data directory.
+
+        Args:
+            path (Path | string): The worktree to remove.
+            force (boolean): Remove the worktree even when it holds
+                uncommitted or untracked files.
+        Returns:
+            boolean: True if the worktree was removed.
+        Raises:
+            ValueError: If the path is the current or the main worktree.
+            FileNotFoundError: If the path is not a hallmark worktree.
+            RuntimeError: If the worktree is not clean and ``force`` is not
+                set, or if git fails to remove it.
+        '''
+        return remove_worktree(self, path, force=force)
+
+    def prune_worktrees(self) -> List[str]:
+        '''
+        Drop records of worktrees whose directories no longer exist.
+
+        Returns:
+            list[string]: The ``.hm`` paths whose records were dropped.
+        '''
+        return prune_worktrees(self)
 
     def list_worktrees(self) -> List[Dict[str, object]]:
         '''

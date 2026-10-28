@@ -19,6 +19,7 @@ import importlib.metadata
 import pytest
 import pandas as pd
 from pathlib        import Path
+from shutil         import rmtree
 from click.testing  import CliRunner
 from git import Repo as GitRepo
 from git.exc import GitError
@@ -729,6 +730,70 @@ def test_cli_branch_reports_a_duplicate_name_cleanly():
                 f"Expected a non-zero exit code, got {result.exit_code}"
             assert "branch already exists" in result.output, \
                 f"Expected a duplicate-name error, got: {result.output}"
+
+
+def test_cli_worktree_remove_requires_force_for_untracked_files():
+    """
+    Test that 'worktree remove' refuses a worktree holding untracked files unless
+    --force is given, since the whole directory would otherwise be deleted.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("main contents\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "main data"])
+            runner.invoke(hallmark, ["worktree", "add", "../linked", "experiment"])
+            Path("../linked/notes.txt").write_text("scratch\n", encoding="utf-8")
+
+            refused = runner.invoke(hallmark, ["worktree", "remove", "../linked"])
+
+            assert refused.exit_code != 0, \
+                f"Expected a non-zero exit code, got {refused.exit_code}"
+            assert "uncommitted or untracked files" in refused.output, \
+                f"Expected an unsaved-files error, got: {refused.output}"
+            assert Path("../linked").exists(), \
+                "Expected the worktree to be preserved when the removal is refused."
+
+            forced = runner.invoke(
+                hallmark, ["worktree", "remove", "../linked", "--force"])
+
+            assert forced.exit_code == 0, \
+                f"Expected exit code 0 for a forced removal, got {forced.exit_code}: " \
+                f"{forced.output}"
+            assert not Path("../linked").exists(), \
+                "Expected a forced removal to delete the worktree."
+
+
+def test_cli_worktree_prune_reports_stale_records():
+    """
+    Test the hallmark CLI 'worktree prune' command. This test deletes a worktree
+    directory by hand and verifies that pruning clears the record it leaves behind.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("main contents\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "main data"])
+            runner.invoke(hallmark, ["worktree", "add", "../linked", "experiment"])
+
+            empty = runner.invoke(hallmark, ["worktree", "prune"])
+            assert "No stale worktree records" in empty.output, \
+                f"Expected nothing to prune, got: {empty.output}"
+
+            rmtree(Path("../linked"))
+            result = runner.invoke(hallmark, ["worktree", "prune"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for worktree prune, got {result.exit_code}"
+            assert "Pruned 1 stale worktree record" in result.output, \
+                f"Expected one pruned record, got: {result.output}"
+            listed = runner.invoke(hallmark, ["worktree", "list"])
+            assert "[experiment]" not in listed.output, \
+                f"Expected the stale record to be gone, got: {listed.output}"
 
 
 def test_cli_worktree_add_creates_worktree_at_explicit_path():
