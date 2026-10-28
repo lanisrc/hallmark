@@ -1269,15 +1269,14 @@ class Repo:
         '''
         List the worktrees linked to this repository.
 
+        Each entry maps ``dothm`` to the ``.hm`` directory git tracks,
+        ``path`` to the hallmark worktree it backs (``None`` for a bare
+        repository with no data directory), ``branch`` to the checked-out
+        branch (``None`` when detached), and ``current`` to whether it is
+        the active worktree.
+
         Returns:
-            list[dictionary[string, object]]: One entry per linked worktree,
-            containing:
-                - ``dothm`` (Path): the ``.hm`` directory tracked by git
-                - ``path`` (Path | None): the hallmark worktree, or ``None``
-                  for a bare repository with no data directory
-                - ``branch`` (string | None): the checked-out branch, or
-                  ``None`` when the worktree is detached
-                - ``current`` (boolean): whether this is the active worktree
+            list[dictionary[string, object]]: One entry per linked worktree.
         '''
         return list_worktrees(self)
 

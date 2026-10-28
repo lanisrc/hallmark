@@ -90,6 +90,27 @@ For a catalog of files on a data server, ``obs2`` starts with read-only
 links to the downloaded files whose SHA-1 was committed, from the shared
 ``.hm/objects``; ``hm download`` run in ``obs2`` fetches the rest.
 
+The same workflow is available from the command line, where the
+destination may be any path rather than a sibling named after the
+branch::
+
+    hm worktree add /scratch/obs2 obs2
+    hm worktree list
+
+``hm worktree list`` marks the worktree you are standing in with ``*``.
+The branch name is optional and defaults to the last component of the
+destination, so ``hm worktree add /scratch/obs2`` would attach a branch
+named ``obs2`` as well.
+
+When a worktree is no longer needed, ``hm worktree remove`` deletes its
+data directory and leaves the branch in place::
+
+    hm worktree remove /scratch/obs2
+
+It refuses to discard uncommitted or untracked files unless ``--force``
+is given. If a worktree directory was deleted by hand, ``hm worktree
+prune`` clears the record it left behind.
+
 
 4. Python: Programmatic Repository Updates
 ------------------------------------------
