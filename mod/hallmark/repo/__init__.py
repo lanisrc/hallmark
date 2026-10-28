@@ -1249,7 +1249,11 @@ class Repo:
         '''
         return list_worktrees(self)
 
-    def add_worktree(self, target_branch: str) -> bool:
+    def add_worktree(
+        self,
+        target_branch: str,
+        path: Optional[Union[Path, str]] = None,
+    ) -> bool:
         '''
         Create or link a new worktree for a branch. Raises ValueError if branch name
         is invalid.
@@ -1262,7 +1266,9 @@ class Repo:
 
         Args:
             target_branch (string): Name of the branch to attach.
+            path (Path | string | None): Destination for the new worktree. When
+                omitted, a sibling directory named after the branch is used.
         Returns:
             boolean: True if the worktree was successfully created.
         '''
-        return add_worktree(self, target_branch)
+        return add_worktree(self, target_branch, path=path)

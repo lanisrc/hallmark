@@ -778,10 +778,10 @@ def list_worktrees(repo):
     return entries
 
 
-def add_worktree(repo, target_branch):
+def add_worktree(repo, target_branch, path=None):
     """
-    Add a worktree for a branch, in a folder named after it next to the
-    current worktree.
+    Add a worktree for a branch, by default in a folder named after it next
+    to the current worktree.
 
     An existing branch is linked; a new name branches from ``HEAD``. Files
     are restored from the object store. A folder that already holds a
@@ -790,12 +790,15 @@ def add_worktree(repo, target_branch):
     Args:
         repo (Repo): Repository with a worktree.
         target_branch (str): Branch to attach.
+        path (Path | str): Where to put the worktree. Defaults to a sibling
+            of the current worktree named after the branch.
 
     Returns:
         bool: True when the worktree is ready.
 
     Raises:
-        ValueError: If the name is invalid or names the current worktree.
+        ValueError: If the name is invalid, or the destination is the
+            current worktree or nested inside it.
         DestinationExistsError: If the folder exists and is not a Hallmark
             worktree.
         FileNotFoundError: If objects the branch needs are missing.
@@ -811,11 +814,17 @@ def add_worktree(repo, target_branch):
 
     # source is the current worktree path, target is the new worktree path
     source = Path(repo.worktree).resolve()
-    target = resolve_path_in_root(source.parent, target_branch,
-                                    label="worktree destination")
+    if path is None:
+        target = resolve_path_in_root(source.parent, target_branch,
+                                        label="worktree destination")
+    else:
+        target = Path(path).expanduser().resolve()
     # if the target path is the same as the source, raise a ValueError
     if target == source:
         raise ValueError("worktree destination cannot be the current worktree")
+    if source in target.parents or target in source.parents:
+        raise ValueError(
+            "worktree destination cannot be nested inside the current worktree")
     # the dothm path for the target worktree is the ".hm" directory
     target_dothm = target / ".hm"
     # the marker stays until every file is placed, so a rerun can finish

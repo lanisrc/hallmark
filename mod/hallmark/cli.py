@@ -909,6 +909,25 @@ def worktree():
     """
 
 
+@worktree.command("add", short_help="Link a new worktree for a branch.")
+@click.argument("path")
+@click.argument("branch", required=False)
+@_pass_repo
+def worktree_add(repo, path, branch):
+    """Create a worktree at PATH checked out to BRANCH.
+
+    BRANCH defaults to the last component of PATH, as `git worktree add`
+    does. If the branch does not exist it is created from the current
+    branch. PATH is populated with that branch's data from the object
+    store.
+    """
+    branch = branch or Path(path).expanduser().name
+    with _translate_cli_errors(*_REPO_READ_ERRORS):
+        repo.add_worktree(branch, path=path)
+
+    click.echo(f'Worktree for branch "{branch}" created at "{path}".')
+
+
 @worktree.command("list", short_help="List linked hallmark worktrees.")
 @_pass_repo
 def worktree_list(repo):
