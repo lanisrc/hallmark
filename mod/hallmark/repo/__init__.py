@@ -34,7 +34,7 @@ from git.exc import GitCommandError
 
 from .branches import (
     checkout, checkout_folders, create_branch, current_branch, current_commit,
-    add_worktree, recover_interrupted_checkout)
+    add_worktree, list_worktrees, recover_interrupted_checkout)
 from ..remote.add import add_remote
 from .dothm import Dothm
 from .catalog import catalog_rows
@@ -1232,6 +1232,22 @@ class Repo:
             CheckoutError: If the checkout cannot be completed safely.
         '''
         return checkout(self, target_branch)
+
+    def list_worktrees(self) -> List[Dict[str, object]]:
+        '''
+        List the worktrees linked to this repository.
+
+        Returns:
+            list[dictionary[string, object]]: One entry per linked worktree,
+            containing:
+                - ``dothm`` (Path): the ``.hm`` directory tracked by git
+                - ``path`` (Path | None): the hallmark worktree, or ``None``
+                  for a bare repository with no data directory
+                - ``branch`` (string | None): the checked-out branch, or
+                  ``None`` when the worktree is detached
+                - ``current`` (boolean): whether this is the active worktree
+        '''
+        return list_worktrees(self)
 
     def add_worktree(self, target_branch: str) -> bool:
         '''

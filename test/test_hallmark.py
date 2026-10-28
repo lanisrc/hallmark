@@ -2261,6 +2261,75 @@ def test_single_data_fmt(config, expected):
 
 ### Repo.add_worktree tests ###
 
+def _repo_with_linked_worktree(tmp_path):
+    """
+    Build a repository whose "main" and "experiment" branches hold different contents
+    for the same tracked file, with a worktree linked for "experiment".
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Returns:
+        Repo: the repository, on branch "main".
+    """
+    repo = Repo.init(tmp_path / "repo")
+    data_path = repo.worktree / "data_1.txt"
+    data_path.write_text("main contents\n", encoding="utf-8")
+    repo.add("data_{number}.txt")
+    repo.commit("main data")
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    data_path.write_text("experiment contents\n", encoding="utf-8")
+    repo.add(".")
+    repo.commit("experiment data")
+    repo.checkout("main")
+    repo.add_worktree("experiment")
+    return repo
+
+
+def test_list_worktrees_reports_only_the_active_worktree_initially(tmp_path):
+    """
+    Test that a freshly initialized repository lists exactly one worktree, its own.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+
+    entries = repo.list_worktrees()
+
+    assert len(entries) == 1, f"Expected exactly one worktree, got {len(entries)}"
+    entry = entries[0]
+    assert entry["current"] is True, "Expected the only worktree to be the active one."
+    assert entry["branch"] == "main", \
+        f"Expected branch 'main', got {entry['branch']}"
+    assert Path(entry["path"]).resolve() == Path(repo.worktree).resolve(), \
+        f"Expected path {repo.worktree}, got {entry['path']}"
+
+
+def test_list_worktrees_reports_linked_worktrees_and_their_branches(tmp_path):
+    """
+    Test that a linked worktree is reported with its own branch and data directory,
+    and that only the active worktree is marked as current.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    by_branch = {entry["branch"]: entry for entry in repo.list_worktrees()}
+
+    assert set(by_branch) == {"main", "experiment"}, \
+        f"Expected branches main and experiment, got {sorted(by_branch)}"
+    assert by_branch["main"]["current"] is True, \
+        "Expected the main worktree to be the active one."
+    assert by_branch["experiment"]["current"] is False, \
+        "Expected the linked worktree to not be the active one."
+    # the reported path is the data directory, not the ".hm" directory git tracks
+    assert Path(by_branch["experiment"]["path"]).resolve() \
+        == (tmp_path / "experiment").resolve(), \
+        f"Expected path {tmp_path / 'experiment'}, " \
+        f"got {by_branch['experiment']['path']}"
+    assert Path(by_branch["experiment"]["dothm"]).name == ".hm", \
+        f"Expected a \".hm\" dothm path, got {by_branch['experiment']['dothm']}"
+
+
 def test_add_worktree_restores_target_branch_data(tmp_path):
     """
     Test that adding a worktree for a branch restores the correct data for that branch.

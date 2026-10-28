@@ -738,6 +738,46 @@ def _finish_worktree(repo, target, target_branch):
     (target / INCOMPLETE_WORKTREE_MARKER).unlink(missing_ok=True)
 
 
+def list_worktrees(repo):
+    output = repo.dothm.git.worktree("list", "--porcelain")
+
+    active = Path(repo.dothm.path).resolve()
+    entries = []
+    entry = {}
+
+    def flush():
+        dothm_path = entry.get("dothm")
+        if dothm_path is None:
+            return
+        entries.append({
+            "dothm": dothm_path,
+            "path": entry.get("path"),
+            "branch": entry.get("branch"),
+            "current": dothm_path.resolve() == active,
+        })
+        entry.clear()
+
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            flush()
+            continue
+
+        keyword, _, value = line.partition(" ")
+        if keyword == "worktree":
+            flush()
+            dothm_path = Path(value)
+            entry["dothm"] = dothm_path
+            entry["path"] = (dothm_path.parent
+                             if dothm_path.name == ".hm" else None)
+        elif keyword == "branch":
+            entry["branch"] = value.rpartition("/")[2] or None
+
+    flush()
+
+    return entries
+
+
 def add_worktree(repo, target_branch):
     """
     Add a worktree for a branch, in a folder named after it next to the

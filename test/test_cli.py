@@ -731,6 +731,39 @@ def test_cli_branch_reports_a_duplicate_name_cleanly():
                 f"Expected a duplicate-name error, got: {result.output}"
 
 
+def test_cli_worktree_list_marks_active_worktree():
+    """
+    Test the hallmark CLI 'worktree list' command. This test links a worktree for a
+    second branch and verifies that both are listed with their branches and that the
+    active one is marked.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("a0_i0.h5\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "add first file"])
+            runner.invoke(hallmark, ["branch", "experiment"])
+            Repo(".").add_worktree("experiment")
+
+            result = runner.invoke(hallmark, ["worktree", "list"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for worktree list, got {result.exit_code}: " \
+                f"{result.output}"
+            lines = [line for line in result.output.splitlines() if line.strip()]
+            assert len(lines) == 2, \
+                f"Expected two worktrees listed, got: {result.output}"
+            current = [line for line in lines if line.startswith("*")]
+            assert len(current) == 1, \
+                f"Expected exactly one worktree marked current, got: {result.output}"
+            assert "[main]" in current[0], \
+                f"Expected the active worktree to be on main, got: {current[0]}"
+            assert any("[experiment]" in line for line in lines), \
+                f"Expected the linked worktree on experiment, got: {result.output}"
+
+
 def test_cli_branch_lists_local_branches_and_marks_current():
     """
     Test the hallmark CLI 'branch' command. This test initializes a hallmark repository,
