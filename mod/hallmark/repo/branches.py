@@ -107,6 +107,16 @@ def resolve_checkout_target(repo, target):
     raise CheckoutError(f'no branch or commit named "{target}"')
 
 
+def _worktree_holding_branch(repo, branch, include_current=False):
+    for entry in list_worktrees(repo):
+        if entry["branch"] != branch:
+            continue
+        if entry["current"] and not include_current:
+            continue
+        return entry["path"] or entry["dothm"]
+    return None
+
+
 def _refuse_pending_state_changes(repo):
     """
     Used by checkout for remote catalogues.
@@ -311,6 +321,12 @@ def _checkout(repo, target_branch):
             "commit before checkout")
     # Resolve the target once and load the state of exactly that revision.
     target_kind, resolved_target = resolve_checkout_target(repo, target_branch)
+    if target_kind == "branch":
+        holder = _worktree_holding_branch(repo, target_branch)
+        if holder is not None:
+            raise CheckoutError(
+                f'branch "{target_branch}" is already checked out at '
+                f'"{holder}"')
     target_state = _load_revision_state(repo, resolved_target)
     if is_remote_catalog(repo.state) or is_remote_catalog(target_state):
         if any(not state.data.empty and not is_remote_catalog(state)
@@ -840,6 +856,11 @@ def add_worktree(repo, target_branch, path=None):
         raise DestinationExistsError(
             f'worktree destination "{target}" already exists '
             "and is not a Hallmark worktree")
+
+    holder = _worktree_holding_branch(repo, target_branch, include_current=True)
+    if holder is not None:
+        raise ValueError(
+            f'branch "{target_branch}" is already checked out at "{holder}"')
 
     # existing_branches is a set of all branch names in the current repository
     existing_branches = {head.name for head in repo.dothm.heads}

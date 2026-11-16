@@ -2490,6 +2490,73 @@ def test_prune_worktrees_drops_records_for_deleted_directories(tmp_path):
         "Expected only the main worktree to remain listed."
 
 
+def test_add_worktree_rejects_a_branch_checked_out_elsewhere(tmp_path):
+    """
+    Test that adding a worktree for a branch another worktree holds is refused with
+    a message naming that worktree, rather than leaking raw git output.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+    destination = tmp_path / "second"
+
+    with pytest.raises(ValueError, match="is already checked out at"):
+        repo.add_worktree("experiment", path=destination)
+    # the branch of the active worktree is held just as firmly
+    with pytest.raises(ValueError, match="is already checked out at"):
+        repo.add_worktree("main", path=destination)
+    assert not destination.exists()
+
+
+def test_add_worktree_names_the_holding_worktree_in_its_refusal(tmp_path):
+    """
+    Test that the refusal reports the data directory of the worktree holding the
+    branch rather than the ".hm" directory git tracks internally.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    with pytest.raises(ValueError) as excinfo:
+        repo.add_worktree("experiment", path=tmp_path / "second")
+
+    message = str(excinfo.value)
+    assert str(tmp_path / "experiment") in message
+    assert ".hm" not in message
+
+
+def test_checkout_rejects_a_branch_checked_out_in_another_worktree(tmp_path):
+    """
+    Test that switching to a branch another worktree holds is refused cleanly, and
+    that the repository stays on its current branch.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    with pytest.raises(CheckoutError, match="is already checked out at"):
+        repo.checkout("experiment")
+
+    assert repo.dothm.active_branch.name == "main"
+    assert (repo.worktree / "data_1.txt").read_text(
+        encoding="utf-8") == "main contents\n"
+
+
+def test_checkout_still_allows_the_current_branch_and_free_branches(tmp_path):
+    """
+    Test that the worktree guard does not block switching to the active branch or to
+    a branch no other worktree holds.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    # checking out the branch already in use changes nothing, as in git
+    assert repo.checkout("main") is False
+    repo.create_branch("spare")
+    assert repo.checkout("spare") is True
+    assert repo.dothm.active_branch.name == "spare"
+
 def test_add_worktree_restores_target_branch_data(tmp_path):
     """
     Test that adding a worktree for a branch restores the correct data for that branch.

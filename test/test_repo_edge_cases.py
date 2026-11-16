@@ -1205,7 +1205,8 @@ def test_add_worktree_cleans_up_when_git_cannot_remove_the_failed_worktree(
                 "disk failure")):
             repo.add_worktree("experiment")
 
-    assert calls == ["add", "remove", "prune"]
+    assert [call for call in calls if call != "list"] == [
+        "add", "remove", "prune"]
     assert not (tmp_path / "experiment").exists()
     if not prune_fails:
         assert "experiment" not in repo.branches()["names"]
