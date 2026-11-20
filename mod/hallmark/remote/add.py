@@ -381,9 +381,24 @@ def _comparable(row, as_entry):
     return entry_row(row_entry(row)) if as_entry else row
 
 
+def _published_sha1_differs(before, row):
+    """
+    Return whether the server publishes a SHA-1 other than the known one.
+
+    ``row`` is a new row without a ``sha1`` of its own. The compared columns
+    miss this change for a ``file:`` entry, whose published SHA-1 is its
+    ``sha1``.
+    """
+    published, known = _digests(row).get("sha1"), _digests(before).get("sha1")
+    return bool(published and known and published != known)
+
+
 def _carry_sha1(rows, previous, worktree):
     """
     Carry each file's known SHA-1 forward while the server reports it unchanged.
+
+    A file is unchanged when its size, mtime and published checksum are, and
+    the server publishes no SHA-1 other than the known one.
 
     Args:
         rows (list[dict]): New rows; each gets its ``sha1`` when known.
@@ -402,7 +417,8 @@ def _carry_sha1(rows, previous, worktree):
         if before is None:
             continue
         as_entry = SECTION in before or SECTION in row
-        if _same_file(_comparable(before, as_entry), _comparable(row, as_entry)):
+        if (_same_file(_comparable(before, as_entry), _comparable(row, as_entry))
+                and not _published_sha1_differs(before, row)):
             if cell_text(before.get("sha1")):
                 row["sha1"] = cell_text(before["sha1"])
         elif cell_text(before.get("sha1")) or _exists_in(worktree, row["path"]):

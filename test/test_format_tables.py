@@ -19,21 +19,23 @@ def sha1(data):
 
 
 @pytest.fixture
-def server(monkeypatch):
-    """Serve files per host with an md5sums manifest; record every fetch."""
+def server(monkeypatch, request):
+    """Serve files per host with a checksum manifest (md5); record every fetch."""
     files = {"example.test": {"M87_001.fits": b"fits", "run_1.log": b"log",
                               "README.md": b"read me"}}
     fetched = []
+    algorithm = getattr(request, "param", "md5")
+    manifest = f"{algorithm}sums"
 
     def read_text(context, path, **_):
         hosted = files[context.remote.host]
-        if path == "md5sums":
-            return "".join(f"{hashlib.md5(data).hexdigest()}  {name}\n"
+        if path == manifest:
+            return "".join(f"{hashlib.new(algorithm, data).hexdigest()}  {name}\n"
                            for name, data in hosted.items())
         if path:
             raise RemoteObjectMissing("No metadata")
         return "<h1>Index of data</h1>" + "".join(
-            f'<a href="{name}">{name}</a>' for name in [*hosted, "md5sums"])
+            f'<a href="{name}">{name}</a>' for name in [*hosted, manifest])
 
     def fetch(self, relative_path, destination, *, chunk_size=8192):
         fetched.append(relative_path)
@@ -92,6 +94,34 @@ def test_adding_again_keeps_sha1s_and_lists_changed_entries(tmp_path, server):
     assert moved["path"].tolist() == ["M87_001.fits"]
     assert moved["sha1"].tolist() == [sha1(b"fits")]
     assert repo.state.tables["fits.tsv"].empty
+
+
+@pytest.mark.parametrize("server", ["sha1"], indirect=True)
+@pytest.mark.parametrize("downloaded", [True, False])
+def test_a_new_published_sha1_marks_a_file_entry_changed(tmp_path, server,
+                                                         downloaded):
+    """Only the SHA-1 manifest tells: the listing gives no size or date."""
+    files, fetched = server
+    repo = catalogue(tmp_path)
+    entry = repo.state.config["data"][0]
+    assert (entry["file"], entry["sha1"]) == ("README.md", sha1(b"read me"))
+    if downloaded:
+        repo.download(repo.plan_download(all_files=True), approved=True)
+    repo.commit("Catalogue")
+    files["example.test"]["README.md"] = b"READ ME"
+    result = repo.add(ROOT)
+    assert repo.state.config["data"][0]["sha1"] == sha1(b"READ ME")
+    if downloaded:
+        assert result.attrs["changed"] == ["README.md"]
+    # An unchanged entry keeps its SHA-1 and is not reported.
+    assert repo.add(ROOT).attrs["changed"] == []
+    assert repo.state.config["data"][0]["sha1"] == sha1(b"READ ME")
+    fetched.clear()
+    plan = repo.plan_download(file_paths=["README.md"])
+    assert [item.sha1 for item in plan.items] == [sha1(b"READ ME")]
+    repo.download(plan, approved=True)
+    assert fetched == ["README.md"]
+    assert (repo.worktree / "README.md").read_bytes() == b"READ ME"
 
 
 def test_file_entries_of_several_sources_follow_their_remote(tmp_path, server):
