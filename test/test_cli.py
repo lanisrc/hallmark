@@ -1120,7 +1120,8 @@ def test_download_cli_requires_affirmative_approval(
     result = CliRunner().invoke(hallmark, args, input=answer)
     assert f"{count} file(s)" in result.output
     assert "Download these files? [y/N]" in result.output
-    if answer == "":
+    # Click 8.1 reads exhausted input as an empty line, which declines.
+    if answer == "" and _CLICK_RUNNER_SIGNALS_EOF:
         assert result.exit_code == 1
         assert "Aborted!" in result.output
     else:
