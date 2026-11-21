@@ -211,8 +211,10 @@ def test_simulation_library(world):
     identify(world, sims)
     refused(world, sims, "set-config", "--encoding", "aspin",
             phrase="FIELD=REGEX")
+    refused(world, sims, "set-config", "--encoding", "inc=([0-9]+)",
+            phrase="only for a field named aspin")
     run(world, "set-config", "--fmt", "a{aspin}_i{inc}.h5",
-        "--encoding", "aspin=m([0-9.]+)", "--encoding", "inc=([0-9]+)", cwd=sims)
+        "--encoding", "aspin=m([0-9.]+)", cwd=sims)
     run(world, "add", "--regex", "a{aspin}_i{inc}.h5", cwd=sims)
     spins = {row["path"]: float(row["aspin"]) for row in table(sims, "data.tsv")}
     assert spins == {"a0_i30.h5": 0, "a0.5_i30.h5": 0.5, "am0.5_i30.h5": -0.5,

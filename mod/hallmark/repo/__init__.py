@@ -688,6 +688,7 @@ class Repo:
             remote_backend (str, optional): Registered data backend name.
             remote_backend_options (dict, optional): Backend-specific configuration.
             encoding_updates (dict[str, str], optional): Updates to encoding rules.
+                Only the field ``aspin`` takes a rule.
 
         Returns:
             dict: Updated configuration dictionary.

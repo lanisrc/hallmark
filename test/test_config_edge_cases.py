@@ -87,9 +87,9 @@ def test_set_config_creates_the_data_entry_when_config_has_none(tmp_path):
     repo = Repo.init(tmp_path / "repo")
     del repo.state.config["data"]
 
-    repo.set_config(encoding_updates={"a": r"m([0-9.]+)"})
+    repo.set_config(encoding_updates={"aspin": r"m([0-9.]+)"})
 
-    assert _saved_config(repo)["data"] == [{"encoding": {"a": r"m([0-9.]+)"}}]
+    assert _saved_config(repo)["data"] == [{"encoding": {"aspin": r"m([0-9.]+)"}}]
 
 
 def test_several_data_entries_leave_no_single_pattern_to_add_files_with(tmp_path):
@@ -155,15 +155,30 @@ def test_set_config_cannot_change_the_pattern_of_a_catalogue_without_one(
     assert "fmt" not in _saved_config(edited)["data"][0]
 
 
-def test_set_config_encoding_updates_keep_the_pattern_and_merge(tmp_path):
+def test_set_config_encoding_updates_keep_the_pattern_and_replace_the_rule(tmp_path):
     repo = Repo.init(tmp_path / "repo")
     repo.set_config(fmt=FMT)
 
-    repo.set_config(encoding_updates={"a": r"m([0-9.]+)"})
-    repo.set_config(encoding_updates={"i": r"x([0-9]+)"})
+    repo.set_config(encoding_updates={"aspin": r"m([0-9.]+)"})
+    repo.set_config(encoding_updates={"aspin": r"x([0-9]+)"})
 
     assert _saved_config(repo)["data"] == [
-        {"fmt": FMT, "encoding": {"a": r"m([0-9.]+)", "i": r"x([0-9]+)"}}]
+        {"fmt": FMT, "encoding": {"aspin": r"x([0-9]+)"}}]
+
+
+def test_set_config_refuses_an_encoding_rule_for_a_field_other_than_aspin(tmp_path):
+    """
+    hm add --regex reads only the rule of the field aspin, so a rule for another
+    field would be saved and never used.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    repo.set_config(fmt="a{spin}_i{inc}.h5")
+    saved = _saved_config(repo)
+
+    with pytest.raises(ValueError, match="only for a field named aspin"):
+        repo.set_config(encoding_updates={"spin": r"m([0-9.]+)"})
+
+    assert _saved_config(repo) == saved
 
 
 def test_set_config_pattern_change_keeps_other_data_settings(tmp_path):

@@ -486,9 +486,9 @@ def test_repo_set_config_normalizes_encoding_updates(tmp_path):
         tmp_path: pytest fixture that provides a temporary directory for the test.
     """
     repo = Repo.init(tmp_path / "repo")
-    repo.set_config(encoding_updates={" number ": r" [0-9]+ "})
+    repo.set_config(encoding_updates={" aspin ": r" [0-9]+ "})
 
-    assert repo.state.config["data"][0]["encoding"] == {"number": r"[0-9]+"}, \
+    assert repo.state.config["data"][0]["encoding"] == {"aspin": r"[0-9]+"}, \
         "Expected the encoding updates to be normalized in the config file"
 
 

@@ -202,8 +202,7 @@ def test_simulation_library(world):
     make_sims(sims_path)
     sims = identify(Repo.init(sims_path))
     config = sims.set_config(fmt="a{aspin}_i{inc}.h5",
-                             encoding_updates={"aspin": "m([0-9.]+)",
-                                               "inc": "([0-9]+)"})
+                             encoding_updates={"aspin": "m([0-9.]+)"})
     assert config["data"][0]["fmt"] == "a{aspin}_i{inc}.h5"
     frame = sims.add("a{aspin}_i{inc}.h5", encoding=True)
     spins = dict(zip(frame.path, frame.aspin))

@@ -728,7 +728,10 @@ def restore(repo, staged, paths):
 @click.option("--remote-backend", help="Registered data backend name.")
 @click.option("--remote-backend-options", type=click.Path(exists=True, dir_okay=False),
               help="YAML mapping of backend-specific options.")
-@click.option("--encoding", "encodings", multiple=True)
+@click.option("--encoding", "encodings", multiple=True,
+              help="Rule for hm add --regex, as aspin=REGEX: each match in a file "
+                   'name is read as "-" and its first group. Only the field aspin '
+                   "takes a rule.")
 @_pass_repo
 def set_config(repo, fmt, remote_name, remote_url, remote_auth, remote_backend,
                remote_backend_options, encodings):
