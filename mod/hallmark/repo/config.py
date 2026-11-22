@@ -92,6 +92,12 @@ def _update_remote_config(
     # if there is exactly one remote, select it for updating
     elif len(remotes) == 1:
         selected = remotes[0]
+        # a name and a URL that this remote does not have describe another remote
+        if (remote_name is not None and remote_url is not None
+                and remote_name != (selected.get("name") or "origin")
+                and selected.get("url") not in (None, remote_url)):
+            selected = {"name": remote_name}
+            remotes.append(selected)
     # if there is more than one remote, select the one matching the provided name
     elif remote_name is not None:
         # find the remote with the specified name in the list of remotes
@@ -137,9 +143,10 @@ def _update_remote_config(
             remote_backend_options)
     # normalize the remotes configuration to ensure it is a list of dictionaries
     normalized = normalize_remotes(remotes)
-    # if preserve_list is True, store the normalized list;
+    # store a list if the configuration was one or now holds several remotes;
     # otherwise, store only the first entry
-    config["remote"] = (normalized if preserve_list else normalized[0])
+    config["remote"] = (
+        normalized if preserve_list or len(normalized) > 1 else normalized[0])
 
 
 def _single_data_config(config) -> Optional[dict]:
@@ -438,7 +445,8 @@ def set_config(
         repo: Repository object.
         fmt (str, optional): Filename format.
         remote_name (str, optional): Data remote name. With one remote it
-            renames it, and sources that use the old name follow; with several
+            renames it, and sources that use the old name follow, unless
+            ``remote_url`` is new as well: then it adds a remote. With several
             it selects one, or adds it when ``remote_url`` is given.
         remote_url (str, optional): Data remote URL.
         remote_auth (str, optional): Local authentication profile name. An

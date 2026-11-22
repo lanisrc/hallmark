@@ -680,7 +680,8 @@ class Repo:
         Args:
             fmt (str, optional): Data format specification.
             remote_name (str, optional): Name of the data remote. With one remote
-                it renames it, and sources that use the old name follow; with
+                it renames it, and sources that use the old name follow, unless
+                ``remote_url`` is new as well: then it adds a remote. With
                 several it selects one, or adds it when ``remote_url`` is given.
             remote_url (str, optional): URL of the data remote.
             remote_auth (str, optional): Local authentication profile name. An

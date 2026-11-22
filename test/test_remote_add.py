@@ -1037,6 +1037,35 @@ def test_renaming_a_remote_keeps_its_sources(tmp_path, remote_listing):
         "origin", "origin-sub"]
 
 
+def test_a_new_name_with_a_new_url_adds_a_remote_beside_the_only_one(
+        tmp_path, remote_listing):
+    """
+    With one remote, a name it does not have and a URL it does not have describe
+    a second remote. The first remote and its sources stay as they are.
+    """
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT, filter="*.fits")
+    [origin] = Repo(repo.worktree).state.config["remote"]
+
+    repo.set_config(remote_name="mirror", remote_url="ssh://mirror.test/data/")
+    reopened = Repo(repo.worktree).state.config
+    assert reopened["remote"] == [
+        origin, {"name": "mirror", "url": "ssh://mirror.test/data/"}]
+    assert [source["remote"] for source in reopened["sources"]] == ["origin"]
+
+    # a new name with the URL the remote already has is still a rename
+    lone = Repo.init(tmp_path / "lone")
+    lone.set_config(remote_name="origin", remote_url=ROOT)
+    lone.set_config(remote_name="archive", remote_url=ROOT)
+    assert Repo(lone.worktree).state.config["remote"] == {
+        "name": "archive", "url": ROOT}
+    # and a second remote turns the single mapping into a list
+    lone.set_config(remote_name="mirror", remote_url="ssh://mirror.test/data/")
+    assert Repo(lone.worktree).state.config["remote"] == [
+        {"name": "archive", "url": ROOT},
+        {"name": "mirror", "url": "ssh://mirror.test/data/"}]
+
+
 @pytest.fixture
 def fetched(monkeypatch):
     """Record HTTP fetches and write each file's URL as its content."""
