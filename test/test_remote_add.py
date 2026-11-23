@@ -985,7 +985,7 @@ def test_remote_name_selects_or_creates_a_remote(tmp_path, remote_listing):
     repo.add(ROOT, filter="*.fits")
     with pytest.raises(ValueError, match="not inside remote 'origin'"):
         repo.add("https://other.test/data/", remote="origin")
-    with pytest.raises(ValueError, match="Source names"):
+    with pytest.raises(ValueError, match="^Remote names use"):
         repo.add("https://other.test/data/", remote="bad name")
     repo.add("https://other.test/data/", remote="mirror", source="copy",
              prefix="mirror", filter="*.txt")

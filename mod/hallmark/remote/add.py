@@ -167,7 +167,7 @@ def _choose_remote(remotes, folder, name):
                     f"The URL is not inside remote {name!r}; choose another "
                     "--remote name to add a new remote")
             return entry, matched[1]
-        validate_source_name(name)
+        validate_source_name(name, label="Remote")
     else:
         matched = match_remote(folder, remotes)
         if matched is not None:
