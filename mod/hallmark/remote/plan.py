@@ -212,8 +212,10 @@ class DownloadPlan:
             str: File count, size and duration estimates, source, and destination.
             A plan using several remotes lists each with its file count. Further
             lines count files placed from ``.hm/objects`` and stale files to be
-            replaced, and name files already downloaded. URL credentials, query
-            parameters, and fragments are omitted.
+            replaced, and name files already downloaded. A plan that only
+            places files from ``.hm/objects`` says so in place of the
+            estimates and the source. URL credentials, query parameters, and
+            fragments are omitted.
         """
         size = f"{self.known_bytes:,} bytes"
         if self.unknown_size_count:
@@ -233,10 +235,16 @@ class DownloadPlan:
                 f"\n  {name}: {_display_url(remote['url'])} "
                 f"({counts.get(name, 0)} file(s))"
                 for name, remote in self.remotes.items())
+        head = (f"{self.file_count} file(s); {size}; estimated duration: {duration}"
+                f"\n{source}")
         skipped = ""
-        if self.stored_items:
-            skipped += (f"\nAlready in .hm/objects: {len(self.stored_items)} file(s) "
-                        "(no transfer)")
+        if self.stored_items and not self.items:
+            # No server is contacted, so there is no size, duration or source.
+            head = (f"{len(self.stored_items)} file(s) to place from .hm/objects; "
+                    "nothing to download")
+        elif self.stored_items:
+            skipped += (f"\n{len(self.stored_items)} file(s) are already in "
+                        ".hm/objects and are not downloaded again")
         stale = self.stale_items
         if stale:
             skipped += (f"\nStale: {len(stale)} file(s) will be replaced "
@@ -248,9 +256,7 @@ class DownloadPlan:
                             "fetched to compare and kept if unchanged")
         for item in self.skipped_items:
             skipped += f"\nAlready downloaded: {item.relative_path.as_posix()}"
-        return (f"{self.file_count} file(s); {size}; estimated duration: {duration}"
-                f"\n{source}"
-                f"\nDestination: {self.output_path}{skipped}")
+        return f"{head}\nDestination: {self.output_path}{skipped}"
 
 
 def _display_url(url: str) -> str:

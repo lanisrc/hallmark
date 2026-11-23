@@ -107,6 +107,20 @@ def test_plan_is_immutable_and_copies_input_sequences(tmp_path):
         plan.items[0].size_bytes = 4
 
 
+def test_plan_summary_of_stored_files_alone_names_no_transfer(tmp_path):
+    plan = DownloadPlan(
+        (), "https://source.test/", tmp_path, remote_backend="http",
+        stored_items=(DownloadItem(Path("a.bin"), sha1="a" * 40),
+                      DownloadItem(Path("b.bin"), sha1="b" * 40, replaces="c" * 40)),
+        skipped_items=(DownloadItem(Path("c.bin")),))
+    assert plan.summary() == (
+        "2 file(s) to place from .hm/objects; nothing to download\n"
+        f"Destination: {tmp_path}\n"
+        "Stale: 1 file(s) will be replaced (the replaced versions stay in "
+        ".hm/objects)\n"
+        "Already downloaded: c.bin")
+
+
 def test_plan_summary_counts_stale_files(tmp_path):
     old = "A" * 40
     plan = DownloadPlan(

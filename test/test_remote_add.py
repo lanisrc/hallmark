@@ -1228,7 +1228,8 @@ def test_plan_summary_counts_cached_files_per_remote(tmp_path):
     summary = plan.summary()
     assert "origin: https://a.test/ (1 file(s))" in summary
     assert "mirror: https://b.test/ (1 file(s))" in summary
-    assert "Already in .hm/objects: 1 file(s) (no transfer)" in summary
+    assert ("1 file(s) are already in .hm/objects and are not downloaded "
+            "again") in summary
 
 
 def test_plans_reject_items_naming_unrecorded_remotes(tmp_path):

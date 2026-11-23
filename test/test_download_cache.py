@@ -96,7 +96,8 @@ def test_known_content_is_placed_from_the_cache(repo, server):
     plan, result = download(repo)
     assert [item.relative_path.name for item in plan.stored_items] == ["b.fits"]
     assert plan.items == () and plan.file_count == 1 and plan.has_changes
-    assert "Already in .hm/objects: 1 file(s) (no transfer)" in plan.summary()
+    assert plan.summary().startswith(
+        "1 file(s) to place from .hm/objects; nothing to download\nDestination: ")
     assert result["from_store"] == ["b.fits"]
     assert result["succeeded"] == 1
     assert fetched == []
@@ -401,10 +402,13 @@ def test_dry_run_lists_files_coming_from_the_cache(repo, server, monkeypatch):
     monkeypatch.chdir(repo.worktree)
     result = CliRunner().invoke(hallmark, ["download", "--all", "--dry-run"])
     assert result.exit_code == 0, result.output
-    assert "Already in .hm/objects: 1 file(s) (no transfer)" in result.output
+    assert result.output.startswith(
+        "1 file(s) to place from .hm/objects; nothing to download\nDestination: ")
     assert "  b.fits (from .hm/objects)" in result.output
     result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
     assert result.exit_code == 0, result.output
+    assert "Place these files? [y/N]" in result.output
+    assert "Download these files?" not in result.output
     assert "Placed 1 file(s) from .hm/objects" in result.output
     assert "Successfully downloaded" not in result.output
 

@@ -193,6 +193,11 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
     raise ClickException(f"Failed to download {failed} file(s)")
 
 
+def _approval_question(plan) -> str:
+    """Ask to place, not to download, when the plan transfers nothing."""
+    return "Download these files?" if plan.items else "Place these files?"
+
+
 def _run_download(repo, plan, *, max_workers):
     """
     Display a download plan, request approval, and report the results.
@@ -216,7 +221,7 @@ def _run_download(repo, plan, *, max_workers):
             if results.get("staged") or results.get("staging_error"):
                 _report_download_results(results)
         return
-    if not click.confirm("Download these files?", default=False):
+    if not click.confirm(_approval_question(plan), default=False):
         click.echo("Skipped download.")
         return
     results = repo.download(plan, approved=True, max_workers=max_workers,
@@ -1021,7 +1026,7 @@ def clone(url, path, auth, filters, fmt, source_type, no_download, max_workers):
 
     def approve(plan):
         click.echo(plan.summary())
-        return click.confirm("Download these files?", default=False)
+        return click.confirm(_approval_question(plan), default=False)
 
     def auth_hint(name, profile):
         label, command = _remote_auth(name)
