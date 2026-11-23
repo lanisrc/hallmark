@@ -1066,6 +1066,25 @@ def test_a_new_name_with_a_new_url_adds_a_remote_beside_the_only_one(
         {"name": "mirror", "url": "ssh://mirror.test/data/"}]
 
 
+def test_a_new_url_takes_its_own_automatic_backend(tmp_path, remote_listing):
+    """
+    hm add stores the backend it chose for the URL. A new URL gets its own
+    choice, and a backend the user chose differently is kept.
+    """
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT, filter="*.fits")
+    assert repo.state.config["remote"][0]["backend"] == "http"
+
+    repo.set_config(remote_url="ssh://lab.test/srv/data/")
+    assert Repo(repo.worktree).state.config["remote"] == [
+        {"name": "origin", "url": "ssh://lab.test/srv/data/", "backend": "ssh"}]
+
+    repo.set_config(remote_backend="sftp")
+    repo.set_config(remote_url="ssh://other.test/srv/data/")
+    assert Repo(repo.worktree).state.config["remote"] == [
+        {"name": "origin", "url": "ssh://other.test/srv/data/", "backend": "sftp"}]
+
+
 @pytest.fixture
 def fetched(monkeypatch):
     """Record HTTP fetches and write each file's URL as its content."""

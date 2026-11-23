@@ -129,6 +129,12 @@ def _update_remote_config(
             if isinstance(source, dict) and source.get("remote") == previous_name:
                 source["remote"] = remote_name
     if remote_url is not None:
+        previous_url = selected.get("url")
+        # hm add stores the backend it chose for the URL; that one is not the
+        # user's choice, so a new URL takes its own
+        if (remote_backend is None and previous_url and "backend" in selected
+                and selected["backend"] == RemoteSpec.from_url(previous_url).backend):
+            selected["backend"] = RemoteSpec.from_url(remote_url).backend
         selected["url"] = remote_url
     if remote_auth == "":
         selected.pop("auth", None)
