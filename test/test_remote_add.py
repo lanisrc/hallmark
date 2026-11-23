@@ -1564,3 +1564,20 @@ def test_cli_offers_to_sort_every_source_again(tmp_path, remote_listing,
             in result.output)
     assert _sorted_into(Repo(repo.worktree), "M87_{day:03d}.fits.tsv") == [
         "M87_001.fits", "M87_002.fits"]
+
+
+def test_cli_readding_a_source_lists_only_the_files_that_changed(
+        tmp_path, remote_listing, monkeypatch):
+    pages, _ = remote_listing
+    names = ("a.fits", "b.fits", "c.fits")
+    pages[""] = _listing(*names, sizes=dict.fromkeys(names, 4))
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT)
+    repo.commit("Catalogue")
+    pages[""] = _listing(*names, sizes={**dict.fromkeys(names, 4), "b.fits": 5})
+    monkeypatch.chdir(repo.worktree)
+    result = CliRunner().invoke(hallmark, ["add", ROOT])
+    assert result.exit_code == 0, result.output
+    # the scan's progress line comes first
+    assert result.output.split("Changes to be committed\n")[1].startswith(
+        "b.fits\n2 matched file(s) unchanged since the last commit\n")
