@@ -943,6 +943,22 @@ def test_readding_a_source_asks_about_files_gone_from_the_server(
         "M87_003.fits", "M87_004.fits"]
 
 
+def test_keep_missing_names_the_files_it_keeps(tmp_path, monkeypatch, remote_listing):
+    pages, _ = remote_listing
+    names = [f"M87_{day:03d}.fits" for day in range(1, 13)]
+    pages[""] = _listing(*names)
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT, filter="*.fits")
+    monkeypatch.chdir(repo.worktree)
+    pages[""] = _listing("M87_013.fits")
+    output = CliRunner().invoke(
+        hallmark, ["add", ROOT, "--filter", "*.fits", "--keep-missing"])
+    assert output.exit_code == 0, output.output
+    assert ("Kept in the catalog, though no longer on the server: 12 file(s)\n"
+            + "".join(f"  {name}\n" for name in names[:10])
+            + "  ... and 2 more\n") in output.output
+
+
 def test_known_sha1_is_kept_only_for_unchanged_files(tmp_path, remote_listing):
     pages, _ = remote_listing
     pages[""] = _listing("a.fits", "b.fits", sizes={"a.fits": 4, "b.fits": 5})

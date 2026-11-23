@@ -606,6 +606,10 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
     if kept:
         click.echo(f"Kept in the catalog, though no longer on the server: "
                    f"{len(kept)} file(s)")
+        for path in kept[:10]:
+            click.echo(f"  {path}")
+        if len(kept) > 10:
+            click.echo(f"  ... and {len(kept) - 10} more")
     changed = pf.attrs.get("changed", [])
     if changed:
         click.echo(f"Changed upstream ({len(changed)}); run hm download to "
