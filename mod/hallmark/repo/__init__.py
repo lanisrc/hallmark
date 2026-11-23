@@ -79,6 +79,7 @@ class Repo:
     dothm: Optional[Dothm] = None
     worktree: Optional[Worktree] = None
     download_result: Optional[dict] = None
+    checkout_placed: Optional[List[str]] = None
 
     @staticmethod
     def resolve_repo_paths(path: Union[Path, str]) -> Tuple[Path, Optional[Path]]:
@@ -125,6 +126,7 @@ class Repo:
                 recover_interrupted_checkout(self)
         self.state = self.dothm.load_state()
         self.download_result = None
+        self.checkout_placed = []
 
         # Linked worktrees share the main repository's object store.
         common = Path(self.dothm.common_dir).resolve().parent
@@ -884,19 +886,32 @@ class Repo:
         Used by status and stale_downloads.
         List downloads that hold another version than their catalog row.
 
-        A checkout of a remote catalog switches only the catalog, so files
-        keep the other branch's content until hm download replaces them. A
-        file other than the row's object is stale when its size differs
-        from the row's, or when it is a hard link to another stored object.
-        Only stats are compared; nothing is hashed.
+        A checkout of a remote catalog replaces only the files whose version
+        is in .hm/objects; the rest keep the other branch's content until hm
+        download replaces them. A file other than the row's object is stale
+        when its size differs from the row's, or when it is a hard link to
+        another stored object. Only stats are compared; nothing is hashed.
 
         Returns:
             tuple[list[str], int]: The stale paths, and how many of their
             rows' objects are in .hm/objects, to be placed without a transfer.
         """
-        stale, stored, stored_inodes = [], 0, None
+        stale, stored = [], 0
+        for row, _ in self._stale_rows(downloads):
+            stale.append(row["path"])
+            sha1 = row["sha1"]
+            if self.objects.contains(sha1) and not self.objects.changed(sha1):
+                stored += 1
+        return sorted(stale), stored
+
+    def _stale_rows(self, downloads) -> list[tuple[dict, Path]]:
+        """
+        Used by _stale_downloads and _place_stored_downloads.
+        Return the rows, with their paths, that _stale_downloads calls stale.
+        """
+        found, stored_inodes = [], None
         for row, destination in downloads:
-            path, sha1 = row["path"], row["sha1"]
+            sha1 = row["sha1"]
             try:
                 info = os.lstat(destination)
                 linked = self.objects.is_linked(sha1, destination)
@@ -914,10 +929,49 @@ class Repo:
                     stored_inodes = self.objects.by_inode()
                 if (info.st_dev, info.st_ino) not in stored_inodes:
                     continue
-            stale.append(path)
-            if self.objects.contains(sha1) and not self.objects.changed(sha1):
-                stored += 1
-        return sorted(stale), stored
+            found.append((row, destination))
+        return found
+
+    def _place_stored_downloads(self) -> list[str]:
+        """
+        Used by checkout.
+        Replace stale downloads with their rows' versions from .hm/objects.
+
+        A file is replaced only where nothing is lost and nothing is
+        transferred: it holds an unchanged stored object, and its row's
+        object is stored too. A link names its object by inode; a copy,
+        made where links are unavailable, is hashed. Any other file stays
+        as it is, stale, for hm download.
+
+        Returns:
+            list[str]: The paths replaced, sorted; empty for a local catalog.
+        """
+        from ..remote.download import _listed_under_own_name
+
+        if self.worktree is None or not is_remote_catalog(self.state):
+            return []
+        placed, stored_inodes, listings = [], None, {}
+        for row, destination in self._stale_rows(self._downloaded_rows(self.state)):
+            sha1 = row["sha1"]
+            try:
+                info = os.lstat(destination)
+                held = None
+                if info.st_nlink > 1:
+                    if stored_inodes is None:
+                        stored_inodes = self.objects.by_inode()
+                    held = stored_inodes.get((info.st_dev, info.st_ino))
+                if held is None:
+                    held = self.checksum(destination)
+                if (not self.objects.contains(held) or self.objects.changed(held)
+                        or not _listed_under_own_name(destination, listings)
+                        or not self.objects.verify(sha1)):
+                    continue
+                self.objects.materialize(sha1, destination, replace=True)
+            except (ValueError, OSError):
+                # The file stays; status still lists it as stale.
+                continue
+            placed.append(row["path"])
+        return sorted(placed)
 
     def add(self, fmt: str, encoding: bool = False, *, filter=None,
             remote_fmt=None, auth=None, backend=None, backend_options=None,
@@ -1226,9 +1280,11 @@ class Repo:
         is not clean or checkout can't be completed safely.
 
         Tracked local files are rewritten from the target's state. A remote
-        catalog's checkout switches only the catalog: downloads that now hold
-        another version are listed in ``status()["stale"]`` until
-        ``download`` replaces them, from .hm/objects where they are stored.
+        catalog's checkout replaces each download that holds another version
+        with its row's version where .hm/objects has it, and lists those paths
+        in ``checkout_placed``. A version never downloaded here is not
+        fetched: its file stays, listed in ``status()["stale"]`` until
+        ``download`` replaces it.
 
         Args:
             target_branch (string): Branch to switch to.
@@ -1238,6 +1294,7 @@ class Repo:
         Raises:
             CheckoutError: If the checkout cannot be completed safely.
         '''
+        self.checkout_placed = []
         return checkout(self, target_branch)
 
     def add_worktree(self, target_branch: str) -> bool:

@@ -563,7 +563,15 @@ def test_a_file_touched_upstream_is_compared_by_its_content(repo, server,
     assert staged_sha1(repo)["b.fits"] == sha1(content)
 
 
-def test_switching_branches_replaces_downloads_from_the_store(repo, server):
+def catalog_only_checkout(repo, branch, monkeypatch):
+    """Switch .hm and place no file, as a checkout interrupted there leaves it."""
+    with monkeypatch.context() as patch:
+        patch.setattr(Repo, "_place_stored_downloads", lambda self: [])
+        repo.checkout(branch)
+
+
+def test_a_download_places_what_an_interrupted_checkout_left(repo, server,
+                                                             monkeypatch):
     files, fetched = server
     download(repo)
     repo.commit("Version 1")
@@ -573,7 +581,7 @@ def test_switching_branches_replaces_downloads_from_the_store(repo, server):
     repo.add(ROOT)
     download(repo)
     repo.commit("Version 2")
-    repo.checkout("main")
+    catalog_only_checkout(repo, "main", monkeypatch)
     fetched.clear()
     plan, result = download(repo)
     assert [(item.relative_path.name, item.replaces) for item in plan.stored_items] \
@@ -609,7 +617,7 @@ def two_versions_on_two_branches(repo, server, monkeypatch, version_two, *,
     (b"BRAVO", True),  # same size: the link to v2's object tells
     (b"bravo, revised", False),  # copies: the size tells
 ])
-def test_a_checkout_reports_downloads_left_from_the_other_branch(
+def test_a_checkout_places_the_versions_in_the_store(
         repo, server, monkeypatch, version_two, linked):
     from click.testing import CliRunner
 
@@ -619,29 +627,71 @@ def test_a_checkout_reports_downloads_left_from_the_other_branch(
     two_versions_on_two_branches(repo, server, monkeypatch, version_two,
                                  linked=linked)
     monkeypatch.chdir(repo.worktree)
-    result = CliRunner().invoke(hallmark, ["checkout", "main"])
-    assert result.exit_code == 0, result.output
-    assert result.output == (
-        'Switched to branch "main".\n'
-        "Stale downloads: 1 file(s) (run hm download; 1 in .hm/objects)\n")
     path = repo.worktree / "b.fits"
-    assert path.read_bytes() == version_two
-    status = Repo(repo.worktree).status()
-    assert (status["stale"], status["stale_stored"]) == (["b.fits"], 1)
-    assert status["worktree"] == {"modified": [], "deleted": []}
-    result = CliRunner().invoke(hallmark, ["status"])
-    assert result.output == ("On branch main\n\n"
-                             "Stale downloads (run hm download; "
-                             "1 in .hm/objects):\n  b.fits\n")
-
     fetched.clear()
-    result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
-    assert result.exit_code == 0, result.output
-    assert fetched == [] and path.read_bytes() == b"bravo"
-    assert Repo(repo.worktree).status()["stale"] == []
-    result = CliRunner().invoke(hallmark, ["status"])
-    assert result.output == (
-        "On branch main\n\nnothing to commit, remote catalog unchanged\n")
+    for branch, content in (("main", b"bravo"), ("v2", version_two)):
+        result = CliRunner().invoke(hallmark, ["checkout", branch])
+        assert result.exit_code == 0, result.output
+        assert result.output == (f'Switched to branch "{branch}".\n'
+                                 "Placed 1 file(s) from .hm/objects\n")
+        assert fetched == [] and path.read_bytes() == content
+        status = Repo(repo.worktree).status()
+        assert (status["stale"], status["untracked"]) == ([], [])
+        assert status["worktree"] == {"modified": [], "deleted": []}
+        result = CliRunner().invoke(hallmark, ["status"])
+        assert result.output == (
+            f"On branch {branch}\n\nnothing to commit, remote catalog unchanged\n")
+    # Nothing is left for a download to place.
+    plan = Repo(repo.worktree).plan_download(all_files=True)
+    assert not plan.has_changes
+
+
+def test_a_checkout_keeps_a_download_edited_in_place(repo, server, monkeypatch):
+    two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised")
+    path = repo.worktree / "b.fits"
+    # A download is a link to its object, so the edit changes both.
+    path.chmod(0o644)
+    path.write_bytes(b"my own edit")
+    repo.checkout("main")
+    assert repo.checkout_placed == []
+    assert path.read_bytes() == b"my own edit"
+    assert repo.status()["stale"] == ["b.fits"]
+
+
+def test_a_checkout_keeps_a_file_held_under_another_letter_case(repo, server,
+                                                               monkeypatch):
+    from hallmark.remote import download as download_module
+
+    two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised")
+    real_listdir = os.listdir
+
+    def listdir(path="."):
+        # As if the folder held B.fits, which b.fits names where case is ignored.
+        names = real_listdir(path)
+        if Path(path) == repo.worktree:
+            return ["B.fits" if name == "b.fits" else name for name in names]
+        return names
+
+    monkeypatch.setattr(download_module.os, "listdir", listdir)
+    repo.checkout("main")
+    assert repo.checkout_placed == []
+    assert (repo.worktree / "b.fits").read_bytes() == b"bravo, revised"
+
+
+def test_a_checkout_leaves_downloads_the_target_does_not_list(repo, server,
+                                                              monkeypatch):
+    files, _ = server
+    two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised")
+    files["d.fits"] = b"delta"
+    serve_index(monkeypatch, files,
+                mtimes={**dict.fromkeys(files, 1750000000), "b.fits": 1760000000})
+    repo.add(ROOT)
+    download(repo)
+    repo.commit("A file main does not list")
+    repo.checkout("main")
+    assert repo.checkout_placed == ["b.fits"]
+    assert (repo.worktree / "d.fits").read_bytes() == b"delta"
+    assert repo.status()["untracked"] == ["d.fits"]
 
 
 def test_stale_downloads_count_the_versions_in_the_store(repo, server,
@@ -649,6 +699,7 @@ def test_stale_downloads_count_the_versions_in_the_store(repo, server,
     two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised")
     repo.objects.discard(sha1(b"bravo"))
     repo.checkout("main")
+    assert repo.checkout_placed == []
     status = repo.status()
     assert (status["stale"], status["stale_stored"]) == (["b.fits"], 0)
     # As the count says, the download must transfer it.
@@ -659,7 +710,7 @@ def test_stale_downloads_count_the_versions_in_the_store(repo, server,
 
 def test_files_written_by_the_user_are_not_stale(repo, server, monkeypatch):
     two_versions_on_two_branches(repo, server, monkeypatch, b"BRAVO")
-    repo.checkout("main")
+    catalog_only_checkout(repo, "main", monkeypatch)
     (repo.worktree / "notes.txt").write_text("my notes")
     # A catalogued file replaced at the same size, with a link of its own:
     # it links no stored object, so nothing says it is an earlier download.
@@ -697,6 +748,8 @@ def test_a_checkout_reports_stale_downloads_beside_an_unreadable_folder(
     from hallmark.cli import hallmark
 
     two_versions_on_two_branches(repo, server, monkeypatch, b"BRAVO")
+    # Version 1 is not stored, so the checkout cannot place it.
+    repo.objects.discard(sha1(b"bravo"))
     # Its files cannot be stat'ed, so a walk for untracked files fails.
     locked = repo.worktree / "locked"
     locked.mkdir()
@@ -710,13 +763,13 @@ def test_a_checkout_reports_stale_downloads_beside_an_unreadable_folder(
     assert result.exit_code == 0, result.output
     assert result.output == (
         'Switched to branch "main".\n'
-        "Stale downloads: 1 file(s) (run hm download; 1 in .hm/objects)\n")
+        "Stale downloads: 1 file(s) (run hm download; 0 in .hm/objects)\n")
 
 
 def test_unusable_rows_do_not_stop_the_stale_report(repo, server, monkeypatch):
     two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised",
                                  linked=False)
-    repo.checkout("main")
+    catalog_only_checkout(repo, "main", monkeypatch)
     data = repo.state.data
     data.loc[data.path == "a.fits", "sha1"] = "not-a-sha1"
     # A digit that int() refuses.

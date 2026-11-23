@@ -343,13 +343,11 @@ def test_reprocessed_release(world):
     assert survey.commit("Absorb the iron reprocessing")
 
     survey.checkout("iron-v1")
-    assert survey.stale_downloads() == ([REDROCK_23040], 1)
-    plan = survey.plan_download(sources=["desi"])
-    assert [item.relative_path.as_posix() for item in plan.stale_items] == [
-        REDROCK_23040]
-    assert approved(survey, sources=["desi"])["from_store"] == [REDROCK_23040]
+    assert survey.checkout_placed == [REDROCK_23040]
+    assert survey.stale_downloads() == ([], 0)
+    assert not survey.plan_download(sources=["desi"]).has_changes
     survey.checkout("main")
-    assert approved(survey, sources=["desi"])["from_store"] == [REDROCK_23040]
+    assert survey.checkout_placed == [REDROCK_23040]
     assert_payloads(world, survey, [REDROCK_23040])
 
     asked = []

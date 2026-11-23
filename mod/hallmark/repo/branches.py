@@ -274,8 +274,10 @@ def checkout(repo, target_branch):
     Switch to a branch, remote branch or commit, and update the worktree.
 
     A remote branch gets a local tracking branch; a commit leaves ``HEAD``
-    detached. A remote catalogue switches only ``.hm`` and refuses while it
-    holds uncommitted changes. A local catalogue restores the target's files
+    detached. A remote catalogue refuses while ``.hm`` holds uncommitted
+    changes; it switches ``.hm``, then replaces the downloads that hold
+    another version with the target's where ``.hm/objects`` has it, and
+    transfers nothing. A local catalogue restores the target's files
     from the object store, first fetching missing objects for a remote
     branch, and rolls everything back if a step fails. The state lock is
     held throughout, and a checkout that another process left unfinished is
@@ -336,6 +338,7 @@ def _checkout(repo, target_branch):
         else:
             repo.dothm.git.checkout(target_branch)
         repo.state = repo.dothm.load_state()
+        repo.checkout_placed = repo._place_stored_downloads()
         return True
     ensure_clean_tracked_files(repo)
     _refuse_unstaged_state_changes(repo, resolved_target)

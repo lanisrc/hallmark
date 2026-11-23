@@ -896,10 +896,10 @@ def checkout(repo, target_branch):
 
     Local files tracked by hallmark are rewritten from TARGET's state;
     unrelated files are left alone unless they block restoration of a
-    tracked path. A remote catalog's checkout switches only the catalog:
-    downloads that now hold another version are reported as stale, and
-    `hm download` brings them in line, from .hm/objects without a transfer
-    where they are stored.
+    tracked path. A remote catalog's checkout replaces downloads that now
+    hold another version with TARGET's, where .hm/objects has it. A version
+    never downloaded here is not fetched: its file is reported as stale,
+    and `hm download` replaces it.
     """
     # use the _translate_cli_errors context manager to handle specific exceptions
     with _translate_cli_errors(*_REPO_READ_ERRORS):
@@ -916,6 +916,9 @@ def checkout(repo, target_branch):
     else:
         click.echo(f'Switched to branch "{snapshot["current"]}".')
     if is_remote_catalog(repo.state):
+        if repo.checkout_placed:
+            click.echo(f"Placed {len(repo.checkout_placed)} file(s) "
+                       "from .hm/objects")
         with _translate_cli_errors(*_REPO_READ_ERRORS):
             stale, stored = repo.stale_downloads()
         if stale:

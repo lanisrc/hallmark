@@ -405,14 +405,12 @@ def test_reprocessed_release(world):
     run(world, "commit", "-m", "Absorb the iron reprocessing", cwd=survey)
 
     switched = run(world, "checkout", "iron-v1", cwd=survey)
-    assert "Stale downloads: 1 file(s)" in switched.text
-    assert "Stale downloads" in run(world, "status", cwd=survey).stdout
-    placed = run(world, "download", "--source", "desi", cwd=survey, input="y\n")
-    assert "from .hm/objects" in placed.text
+    assert "Placed 1 file(s) from .hm/objects" in switched.text
+    assert "Stale downloads" not in switched.text
+    assert "Stale downloads" not in run(world, "status", cwd=survey).stdout
     assert (survey / REDROCK_23040).read_bytes() != world.payloads()[REDROCK_23040]
-    assert "Stale downloads: 1 file(s)" in run(world, "checkout", "main",
-                                                  cwd=survey).text
-    run(world, "download", "--source", "desi", cwd=survey, input="y\n")
+    assert "Placed 1 file(s) from .hm/objects" in run(world, "checkout", "main",
+                                                      cwd=survey).text
     assert_payloads(world, survey, [REDROCK_23040])
 
     resorted = run(world, "add", world.desi_url, "--source", "desi",
