@@ -1075,7 +1075,9 @@ class Repo:
 
     def restore_staged(self, paths: list[str]) -> None:
         """
-        Unstage paths, leaving the worktree and the files in ``.hm`` as they are.
+        Unstage paths, leaving the worktree, ``.hm/config.yml`` and
+        ``.hm/meta.yml`` as they are. The TSVs in ``.hm`` are written again
+        from what stays staged, since hm reads them from there alone.
 
         A dataset path returns its catalogue rows to ``HEAD``, and a folder
         selects every row beneath it. A path inside ``.hm``, such as

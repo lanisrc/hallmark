@@ -590,9 +590,24 @@ remote:
         else:
             self.index.reset(head, paths=sorted(paths), working_tree=False)
 
+    def _write_tables_from_index(self) -> None:
+        """
+        Used by restore_index.
+        Write each TSV the index holds to its file in ``.hm``.
+
+        hm reads the TSVs from the index alone. A file that kept the rows an
+        unstage took back would show as a change that no hm command can stage
+        or discard, and would block a checkout.
+        """
+        names = [path for path, stage in self.index.entries
+                 if stage == 0 and "/" not in path and path.lower().endswith(".tsv")]
+        if names:
+            self.git.checkout_index("--force", "-u", "--", *names)
+
     def restore_index(self, files=(), rows=()) -> None:
         """
-        Unstage paths, leaving every file in ``.hm`` as it is on disk.
+        Unstage paths. ``config.yml`` and ``meta.yml`` stay as they are on
+        disk; the TSVs are written again from the index.
 
         Args:
             files (Sequence[str]): Paths inside ``.hm`` such as ``config.yml``,
@@ -618,6 +633,7 @@ remote:
                     index.write()
                 else:
                     self.index.reset(head, working_tree=False)
+                self._write_tables_from_index()
                 return
             head_paths = ({blob.path for blob in head.tree.traverse()
                            if blob.type == "blob"} if head is not None else set())
@@ -630,6 +646,7 @@ remote:
                 self._reset_to_head(head, files)
             if rows:
                 self._restore_rows(head, head_paths, rows)
+            self._write_tables_from_index()
         except Exception:
             index = self.index
             index.entries = original

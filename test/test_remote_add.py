@@ -1238,9 +1238,11 @@ def test_downloads_select_the_staged_catalogue_not_the_file_on_disk(
     repo.add(ROOT, filter="*.fits")
     repo.commit("FITS files")
     repo.add(ROOT, filter="*.txt", source="notes", prefix="notes")
+    with_notes = (repo.dothm.path / "data.tsv").read_text()
+    assert "notes/notes.txt" in with_notes
     repo.restore_staged(["."])
-    # Unstaging keeps .hm/data.tsv on disk as it was, like a git working copy.
-    assert "notes/notes.txt" in (repo.dothm.path / "data.tsv").read_text()
+    # Unstaging writes the staged data.tsv; this one is edited outside hm.
+    (repo.dothm.path / "data.tsv").write_text(with_notes)
     plan = repo.plan_download(all_files=True)
     assert sorted(item.relative_path.as_posix() for item in plan.items) == [
         "M87_001.fits", "M87_002.fits"]

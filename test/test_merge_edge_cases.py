@@ -115,8 +115,7 @@ def test_partial_unstage_preserves_author_check_and_other_staged_files(
     assert committed["data_1.txt"] == original["data_1.txt"]
     assert committed["data_2.txt"] == Repo.checksum(
         repo.worktree / "data_2.txt")
-    assert repo.status()["worktree"]["modified"] == [
-        ".hm/data.tsv", "data_1.txt"]
+    assert repo.status()["worktree"]["modified"] == ["data_1.txt"]
 
 
 def test_unstaging_while_detached_preserves_files_and_commit_guard(tmp_path):
@@ -138,8 +137,7 @@ def test_unstaging_while_detached_preserves_files_and_commit_guard(tmp_path):
     assert repo.branches()["current"] is None
     assert not repo.dothm.index.diff("HEAD")
     assert path.read_text() == "uncommitted detached change\n"
-    assert repo.status()["worktree"]["modified"] == [
-        ".hm/data.tsv", "data_1.txt"]
+    assert repo.status()["worktree"]["modified"] == ["data_1.txt"]
 
 
 def test_removed_version_metadata_allows_branch_round_trip(tmp_path):
@@ -164,31 +162,27 @@ def test_checkout_after_unstaging_preserves_unstaged_metadata(tmp_path):
     repo = _committed_repo(tmp_path, names=("data_1.txt",))
     repo.create_branch("experiment")
     repo.checkout("experiment")
-    path = repo.worktree / "data_2.txt"
-    path.write_text("experiment payload\n")
-    repo.add_paths([path])
-    repo.commit("Additional experiment file")
+    repo.set_config(remote_url="https://example.com/experiment/")
+    repo.commit("Experiment remote")
     repo.checkout("main")
-    path.write_text("experiment payload\n")
-    repo.add_paths([path])
-    repo.restore_staged([path.as_posix()])
+    repo.set_config(remote_url="https://example.com/main/")
+    repo.restore_staged([".hm/config.yml"])
     assert not repo.dothm.index.diff("HEAD")
     metadata_before = {
         name: (repo.dothm.path / name).read_bytes()
-        for name in ("data.tsv",)}
+        for name in ("config.yml",)}
     index_before = repo.dothm.index.entries.copy()
     head_before = repo.dothm.head.commit.hexsha
 
     with pytest.raises(CheckoutError) as error:
         repo.checkout("experiment")
     assert str(error.value) == (
-        "Unstaged changes in .hm block checkout: data.tsv. Discard them with: "
-        f"git -C {repo.dothm.path} restore data.tsv")
+        "Unstaged changes in .hm block checkout: config.yml. Discard them with: "
+        f"git -C {repo.dothm.path} restore config.yml")
 
     assert repo.branches()["current"] == "main"
     assert repo.dothm.head.commit.hexsha == head_before
     assert repo.dothm.index.entries == index_before
-    assert path.read_text() == "experiment payload\n"
     assert metadata_before == {
         name: (repo.dothm.path / name).read_bytes()
         for name in metadata_before}

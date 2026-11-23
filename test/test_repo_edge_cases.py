@@ -357,6 +357,23 @@ def test_restore_staged_unstages_a_state_file_and_keeps_it_on_disk(tmp_path):
         repo.dothm.path / "config.yml").read_text(encoding="utf-8")
 
 
+def test_restore_staged_writes_the_catalogue_it_unstaged_to_disk(tmp_path):
+    repo = _committed_repo(tmp_path)
+    committed = (repo.dothm.path / "data.tsv").read_bytes()
+    _write(repo.worktree, "a0_i30.h5", "a0_i60.h5")
+    repo.add(".")
+
+    # one of two rows unstaged: the file holds the staged catalogue
+    repo.restore_staged(["a0_i30.h5"])
+    status = repo.status()
+    assert status["staged"]["added"] == ["a0_i60.h5"]
+    assert status["worktree"] == {"modified": [], "deleted": []}
+
+    repo.restore_staged(["."])
+    assert (repo.dothm.path / "data.tsv").read_bytes() == committed
+    assert repo.status()["worktree"] == {"modified": [], "deleted": []}
+
+
 @pytest.mark.parametrize("path", [
     ".hm/objects", ".hm/versions.yml", ".hm/versions/a0_i0.h5"])
 def test_restore_staged_refuses_the_object_store_and_version_records(
