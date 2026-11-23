@@ -344,7 +344,7 @@ def test_gnu_escaped_manifest_names_are_refused():
 
 @pytest.mark.parametrize("name", ["/srv/data/b.fits", "../b.fits", ".git/config"])
 def test_an_unsafe_manifest_name_names_its_manifest(name):
-    source = Listing(["a.fits", "sub/SHA256SUMS"],
+    source = Listing(["sub/a.fits", "sub/SHA256SUMS"],
                      {"sub/SHA256SUMS": "a" * 64 + "  " + name + "\n"})
     with pytest.raises(RemoteConfigurationError,
                        match="Checksum manifest 'sub/SHA256SUMS' lists an unsafe name"):
@@ -352,13 +352,13 @@ def test_an_unsafe_manifest_name_names_its_manifest(name):
 
 
 def test_an_unreadable_manifest_names_itself_and_keeps_other_errors():
-    source = Listing(["data/a.h5", "bin/sha256sum"])
+    source = Listing(["data/a.h5", "data/sha256sum"])
 
     def read_text(path, **_):
         raise DownloadError("Remote text is not valid utf-8")
 
     source.read_text = read_text
-    with pytest.raises(DownloadError, match="Checksum manifest 'bin/sha256sum': "
+    with pytest.raises(DownloadError, match="Checksum manifest 'data/sha256sum': "
                                             "Remote text is not valid utf-8"):
         discover_remote_files(source, filter="data/*.h5")
 
@@ -394,10 +394,45 @@ def test_a_nested_manifest_does_not_checksum_a_root_file_of_the_same_name():
     assert checksums(source)["data.fits"] == (None, None, None)
 
 
-def test_a_nested_manifest_may_name_a_path_from_the_root():
-    source = Listing(["other/b.fits", "sub/SHA256SUMS"],
+def test_a_nested_manifest_names_a_path_from_the_root_only_in_its_own_folder():
+    source = Listing(["a/sub/b.fits", "a/sub/SHA256SUMS"],
+                     {"a/sub/SHA256SUMS": "a" * 64 + "  a/sub/b.fits\n"})
+    assert checksums(source)["a/sub/b.fits"] == ("sha256", "a" * 64, "published")
+    # a manifest describes its own folder and below, not a sibling folder
+    source = Listing(["other/b.fits", "sub/c.fits", "sub/SHA256SUMS"],
                      {"sub/SHA256SUMS": "a" * 64 + "  other/b.fits\n"})
-    assert checksums(source)["other/b.fits"] == ("sha256", "a" * 64, "published")
+    assert checksums(source)["other/b.fits"] == (None, None, None)
+
+
+def test_only_manifests_with_a_selected_file_in_their_folder_are_read():
+    digest = "a" * 64
+    source = Listing(
+        ["SHA256SUMS", "data/a.h5", "data/SHA256SUMS", "data/raw/b.h5",
+         "data/raw/SHA256SUMS", "data/raw/x.md5sums", "data/raw/y.md5sums",
+         "bin/sha256sum", "old/c.h5", "old/MD5SUMS", "sums/SHA256SUMS"],
+        {"SHA256SUMS": "", "data/SHA256SUMS": f"{digest}  a.h5\n",
+         # two manifests that disagree about a file the filter leaves out
+         "data/raw/x.md5sums": "b" * 32 + "  b.h5\n",
+         "data/raw/y.md5sums": "c" * 32 + "  b.h5\n",
+         "data/raw/SHA256SUMS": ""})
+    # bin/sha256sum, old/MD5SUMS and sums/SHA256SUMS have no text here, so
+    # reading one of them fails the test
+    found = discover_remote_files(source, filter="data/*.h5")
+    assert [(entry.path, entry.checksum) for entry in found] == [
+        ("data/a.h5", digest)]
+    assert source.reads == ["SHA256SUMS", "data/SHA256SUMS"]
+
+    # the same file has the same checksum when more is selected
+    source.reads.clear()
+    source.texts.update({"old/MD5SUMS": "d" * 32 + "  c.h5\n",
+                         "data/raw/y.md5sums": "b" * 32 + "  b.h5\n"})
+    found = {entry.path: entry.checksum
+             for entry in discover_remote_files(source, filter="**/*.h5")}
+    assert found == {"data/a.h5": digest, "data/raw/b.h5": "b" * 32,
+                     "old/c.h5": "d" * 32}
+    assert source.reads == [
+        "SHA256SUMS", "data/SHA256SUMS", "data/raw/SHA256SUMS",
+        "data/raw/x.md5sums", "data/raw/y.md5sums", "old/MD5SUMS"]
 
 
 @pytest.mark.parametrize("md5_names, sha256_name", [

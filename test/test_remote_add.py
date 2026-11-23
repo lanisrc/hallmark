@@ -943,6 +943,28 @@ def test_readding_a_source_asks_about_files_gone_from_the_server(
         "M87_003.fits", "M87_004.fits"]
 
 
+def test_a_manifest_outside_the_filter_does_not_stop_hm_add(
+        tmp_path, monkeypatch, remote_listing):
+    pages, reads = remote_listing
+    pages[""] = _listing("data/", "old/")
+    pages["data/"] = _listing("M87_001.fits", "SHA256SUMS")
+    pages["data/SHA256SUMS"] = "a" * 64 + "  M87_001.fits\n"
+    pages["old/"] = _listing("M87_000.fits", "MD5SUMS")
+    pages["old/MD5SUMS"] = "\\" + "b" * 32 + "  x\\ny.fits\n"
+    repo = Repo.init(tmp_path / "data")
+    monkeypatch.chdir(repo.worktree)
+
+    output = CliRunner().invoke(hallmark, ["add", ROOT, "--filter", "data/*.fits"])
+    assert output.exit_code == 0, output.output
+    assert "old/MD5SUMS" not in reads
+    state = Repo(repo.worktree).state.data
+    assert (state.path.tolist(), state.checksum.tolist()) == (
+        ["data/M87_001.fits"], ["a" * 64])
+    # selecting the folder of the unusable manifest still stops
+    with pytest.raises(DownloadError, match="Remote scan failed .* 'old/MD5SUMS'"):
+        repo.add(ROOT, source="everything")
+
+
 def test_keep_missing_names_the_files_it_keeps(tmp_path, monkeypatch, remote_listing):
     pages, _ = remote_listing
     names = [f"M87_{day:03d}.fits" for day in range(1, 13)]
