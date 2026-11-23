@@ -201,6 +201,20 @@ def test_lab_catalogue(world):
     refused(world, lab, "commit", phrase="Missing option", expect=2)
     refused(world, lab, "set-config", "--fmt",
             "{source}/{year:d}/{band}_{doy:d}.fits", phrase="don't fit")
+
+    review = work(world) / "review"
+    assert 'created at' in run(
+        world, "worktree", "add", str(review), "recal", cwd=lab).text
+    listed = run(world, "worktree", "list", cwd=lab).stdout
+    assert f"* {lab.resolve()}" in listed and "[recal]" in listed
+    assert "No stale worktree records" in run(
+        world, "worktree", "prune", cwd=lab).text
+    refused(world, lab, "worktree", "add", str(lab / "inside"), "recal",
+            phrase="nested inside the current worktree")
+    assert "Removed worktree" in run(
+        world, "worktree", "remove", str(review), cwd=lab).text
+    assert not review.exists()
+    assert "recal" in run(world, "branch", cwd=lab).stdout
     assert_sound(lab)
 
 

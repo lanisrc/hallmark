@@ -194,6 +194,13 @@ def test_lab_catalogue(world):
     assert sums[a] == hashlib.sha1(original).hexdigest()
     assert lab.objects.contains(sums[a])
     assert Path(lab.dothm.path) == lab_path / ".hm"
+
+    linked = {entry["branch"]: entry["path"] for entry in lab.list_worktrees()}
+    assert linked["recal"].resolve() == (work(world) / "recal").resolve()
+    assert lab.prune_worktrees() == []
+    assert lab.remove_worktree(work(world) / "recal") is True
+    assert {entry["branch"] for entry in lab.list_worktrees()} == {"main"}
+    assert "recal" in {head.name for head in lab.dothm.heads}
     assert_sound(lab_path)
 
 
