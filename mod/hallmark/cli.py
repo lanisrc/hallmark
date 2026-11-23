@@ -33,6 +33,8 @@ from .remote.download import DownloadError
 from .remote.discovery import discover_remote_files, path_matches
 from .remote.sources import SourceSpec
 from .repo.config import normalize_remotes
+from .repo.history import load_head_state
+from .repo.manifest import file_versions_by_path
 from .repo.state import is_remote_catalog
 from .transport import OperationContext, RemoteSpec
 from .transport.base import AccessRefused
@@ -570,9 +572,18 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
     if pf.empty:
         click.echo("No files matched the format string.")
     else:
-        click.echo("Changes to be committed")
-        for path in pf.path:
-            click.echo(path)
+        # a matched file that is as HEAD has it is not a change
+        committed = file_versions_by_path(load_head_state(repo))
+        staged = file_versions_by_path(repo.state)
+        changed = [path for path in pf.path
+                   if committed.get(path) != staged.get(path)]
+        if changed:
+            click.echo("Changes to be committed")
+            for path in changed:
+                click.echo(path)
+        if len(changed) < len(pf):
+            click.echo(f"{len(pf) - len(changed)} matched file(s) unchanged "
+                       "since the last commit")
     case_clashes = pf.attrs.get("case_clashes", [])
     if case_clashes:
         click.echo("Warning: these paths differ only in letter case, so they "

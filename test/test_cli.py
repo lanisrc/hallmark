@@ -1436,6 +1436,29 @@ def test_cli_add_pattern_then_dot_changes_nothing(
         else "nothing to commit, working tree clean\n")
 
 
+def test_cli_add_lists_only_files_that_differ_from_the_last_commit(
+        tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path / "repo")
+    monkeypatch.chdir(repo.worktree)
+    for name in ("a.txt", "b.txt"):
+        Path(name).write_text(f"{name}\n", encoding="utf-8")
+    runner = CliRunner()
+    assert runner.invoke(hallmark, ["add", "{name}.txt"]).output == (
+        "Changes to be committed\na.txt\nb.txt\n")
+    assert runner.invoke(hallmark, ["commit", "-m", "First"]).exit_code == 0
+
+    unchanged = "matched file(s) unchanged since the last commit\n"
+    assert runner.invoke(hallmark, ["add", "."]).output == f"2 {unchanged}"
+    Path("b.txt").write_text("edited\n", encoding="utf-8")
+    Path("c.txt").write_text("c.txt\n", encoding="utf-8")
+    expected = f"Changes to be committed\nb.txt\nc.txt\n1 {unchanged}"
+    assert runner.invoke(hallmark, ["add", "."]).output == expected
+    # a staged file is still a change to be committed when it is added again
+    assert runner.invoke(hallmark, ["add", "."]).output == expected
+    assert runner.invoke(hallmark, ["add", "a.txt", "c.txt"]).output == (
+        f"Changes to be committed\nc.txt\n1 {unchanged}")
+
+
 def test_cli_add_lists_ten_unmatched_files(tmp_path, monkeypatch):
     repo = Repo.init(tmp_path / "repo")
     monkeypatch.chdir(repo.worktree)
