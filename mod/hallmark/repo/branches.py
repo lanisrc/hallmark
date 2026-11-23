@@ -111,9 +111,6 @@ def _refuse_pending_state_changes(repo):
     """
     Used by checkout for remote catalogues.
     Refuse to switch while .hm holds changes, saying how to resolve them.
-
-    Unstaging keeps .hm files changed on disk, as git keeps the working copy,
-    so the message names the git command that discards them.
     """
     staged = sorted({diff.a_path or diff.b_path
                      for diff in repo.dothm.index.diff("HEAD")})
@@ -122,8 +119,24 @@ def _refuse_pending_state_changes(repo):
             "Commit or unstage hallmark state changes before checkout: "
             + ", ".join(staged)
             + " (hm commit -m MESSAGE, or hm restore --staged .)")
-    unstaged = sorted({diff.a_path or diff.b_path
-                       for diff in repo.dothm.index.diff(None)})
+    _refuse_unstaged_state_changes(repo)
+
+
+def _refuse_unstaged_state_changes(repo, target=None):
+    """
+    Used by checkout.
+    Refuse to switch while .hm files are changed on disk and not staged.
+
+    Unstaging keeps .hm files changed on disk, as git keeps the working copy,
+    so the message names the git command that discards them. With ``target``,
+    only the files that differ in that revision count: the ones git would
+    refuse to overwrite.
+    """
+    unstaged = {diff.a_path or diff.b_path for diff in repo.dothm.index.diff(None)}
+    if target is not None:
+        unstaged &= set(
+            repo.dothm.git.diff("--name-only", "HEAD", target).splitlines())
+    unstaged = sorted(unstaged)
     if unstaged:
         raise CheckoutError(
             "Unstaged changes in .hm block checkout: " + ", ".join(unstaged)
@@ -325,6 +338,7 @@ def _checkout(repo, target_branch):
         repo.state = repo.dothm.load_state()
         return True
     ensure_clean_tracked_files(repo)
+    _refuse_unstaged_state_changes(repo, resolved_target)
 
     has_local = target_kind == "branch"
     has_remote = target_kind == "remote"

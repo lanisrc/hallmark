@@ -179,8 +179,11 @@ def test_checkout_after_unstaging_preserves_unstaged_metadata(tmp_path):
     index_before = repo.dothm.index.entries.copy()
     head_before = repo.dothm.head.commit.hexsha
 
-    with pytest.raises(CheckoutError, match="state changes|would be overwritten"):
+    with pytest.raises(CheckoutError) as error:
         repo.checkout("experiment")
+    assert str(error.value) == (
+        "Unstaged changes in .hm block checkout: data.tsv. Discard them with: "
+        f"git -C {repo.dothm.path} restore data.tsv")
 
     assert repo.branches()["current"] == "main"
     assert repo.dothm.head.commit.hexsha == head_before
