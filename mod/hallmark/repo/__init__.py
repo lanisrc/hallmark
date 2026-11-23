@@ -736,9 +736,10 @@ class Repo:
             - ``untracked`` (list[str]): Worktree files the catalogue does not
               list.
             - ``remote_catalog`` (bool): Whether the catalogue is remote.
-            - ``outdated`` (list[str]): Downloads of a remote catalogue that
-              hold another version than their row, as after a checkout.
-            - ``outdated_stored`` (int): How many of those rows' files are in
+            - ``stale`` (list[str]): Downloads of a remote catalogue that
+              hold another version than their row, newer or older, as after
+              a checkout.
+            - ``stale_stored`` (int): How many of those rows' files are in
               ``.hm/objects``, so ``hm download`` places them without a
               transfer.
         """
@@ -773,8 +774,8 @@ class Repo:
         remote_catalog = is_remote_catalog(staged_state)
         worktree_modified: list[str] = []
         worktree_deleted: list[str] = []
-        outdated: list[str] = []
-        outdated_stored = 0
+        stale: list[str] = []
+        stale_stored = 0
         staged_paths = set(staged_map)
 
         # If the repository has a worktree, check for modified and missing tracked files
@@ -786,7 +787,7 @@ class Repo:
             else:
                 downloads = self._downloaded_rows(staged_state)
                 worktree_modified = self._downloads_changed_in_place(downloads)
-                outdated, outdated_stored = self._outdated_downloads(downloads)
+                stale, stale_stored = self._stale_downloads(downloads)
             worktree_root = Path(self.worktree)
             # generator that yields relative paths of all files in the worktree
             worktree_files = (full_path.relative_to(worktree_root).as_posix()
@@ -822,30 +823,30 @@ class Repo:
                 "deleted": sorted(worktree_deleted),
             },
             "untracked": sorted(untracked),
-            "outdated": outdated,
-            "outdated_stored": outdated_stored,
+            "stale": stale,
+            "stale_stored": stale_stored,
             "remote_catalog": remote_catalog,
         }
 
-    def outdated_downloads(self) -> tuple[list[str], int]:
+    def stale_downloads(self) -> tuple[list[str], int]:
         """
-        Return ``status``'s outdated downloads without its other checks.
+        Return ``status``'s stale downloads without its other checks.
 
         hm checkout reports them after switching a remote catalog, without
         walking the worktree for untracked files.
 
         Returns:
-            tuple[list[str], int]: ``status()["outdated"]`` and
-            ``status()["outdated_stored"]``; empty for a local catalog.
+            tuple[list[str], int]: ``status()["stale"]`` and
+            ``status()["stale_stored"]``; empty for a local catalog.
         """
         state = self.dothm.load_state(staged=True)
         if self.worktree is None or not is_remote_catalog(state):
             return [], 0
-        return self._outdated_downloads(self._downloaded_rows(state))
+        return self._stale_downloads(self._downloaded_rows(state))
 
     def _downloaded_rows(self, state) -> list[tuple[dict, Path]]:
         """
-        Used by status and outdated_downloads.
+        Used by status and stale_downloads.
         Return each catalog row with a SHA-1, and its path in the worktree.
 
         Resolving the path is the costly part of checking a download, so the
@@ -878,22 +879,22 @@ class Repo:
                 changed.append(path)
         return changed
 
-    def _outdated_downloads(self, downloads) -> tuple[list[str], int]:
+    def _stale_downloads(self, downloads) -> tuple[list[str], int]:
         """
-        Used by status and outdated_downloads.
+        Used by status and stale_downloads.
         List downloads that hold another version than their catalog row.
 
         A checkout of a remote catalog switches only the catalog, so files
         keep the other branch's content until hm download replaces them. A
-        file other than the row's object is outdated when its size differs
+        file other than the row's object is stale when its size differs
         from the row's, or when it is a hard link to another stored object.
         Only stats are compared; nothing is hashed.
 
         Returns:
-            tuple[list[str], int]: The outdated paths, and how many of their
+            tuple[list[str], int]: The stale paths, and how many of their
             rows' objects are in .hm/objects, to be placed without a transfer.
         """
-        outdated, stored, stored_inodes = [], 0, None
+        stale, stored, stored_inodes = [], 0, None
         for row, destination in downloads:
             path, sha1 = row["path"], row["sha1"]
             try:
@@ -913,10 +914,10 @@ class Repo:
                     stored_inodes = self.objects.by_inode()
                 if (info.st_dev, info.st_ino) not in stored_inodes:
                     continue
-            outdated.append(path)
+            stale.append(path)
             if self.objects.contains(sha1) and not self.objects.changed(sha1):
                 stored += 1
-        return sorted(outdated), stored
+        return sorted(stale), stored
 
     def add(self, fmt: str, encoding: bool = False, *, filter=None,
             remote_fmt=None, auth=None, backend=None, backend_options=None,
@@ -1226,7 +1227,7 @@ class Repo:
 
         Tracked local files are rewritten from the target's state. A remote
         catalog's checkout switches only the catalog: downloads that now hold
-        another version are listed in ``status()["outdated"]`` until
+        another version are listed in ``status()["stale"]`` until
         ``download`` replaces them, from .hm/objects where they are stored.
 
         Args:

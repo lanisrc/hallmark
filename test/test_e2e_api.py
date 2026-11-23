@@ -279,7 +279,7 @@ def test_downloads(world):
     plan = survey.plan_download(all_files=True, estimated_bytes_per_second=5e6)
     assert isinstance(plan, DownloadPlan) and plan.has_changes
     assert plan.file_count == len(catalogued(survey))
-    assert plan.outdated_items == () or not plan.outdated_items
+    assert plan.stale_items == () or not plan.stale_items
     assert plan.known_bytes > 0
     assert plan.unknown_size_count >= 1 and plan.total_bytes is None
     assert plan.estimated_seconds is None
@@ -343,9 +343,9 @@ def test_reprocessed_release(world):
     assert survey.commit("Absorb the iron reprocessing")
 
     survey.checkout("iron-v1")
-    assert survey.outdated_downloads() == ([REDROCK_23040], 1)
+    assert survey.stale_downloads() == ([REDROCK_23040], 1)
     plan = survey.plan_download(sources=["desi"])
-    assert [item.relative_path.as_posix() for item in plan.outdated_items] == [
+    assert [item.relative_path.as_posix() for item in plan.stale_items] == [
         REDROCK_23040]
     assert approved(survey, sources=["desi"])["from_store"] == [REDROCK_23040]
     survey.checkout("main")

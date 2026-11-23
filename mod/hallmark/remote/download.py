@@ -750,7 +750,7 @@ def _existing_file_status(item, destination, store):
     Returns:
         tuple[str, object]: ``("skip", item)`` when the file holds the row's
         content, with the item carrying the file's SHA-1 when it was
-        computed; ``("outdated", sha1)`` when it holds other content that
+        computed; ``("stale", sha1)`` when it holds other content that
         is an unchanged stored object, so replacing it loses nothing; or
         ``("conflict", None)``.
     """
@@ -781,7 +781,7 @@ def _existing_file_status(item, destination, store):
     if matches:
         return "skip", replace(item, sha1=current)
     if store is not None and _kept_in_store(store, current, destination):
-        return "outdated", current
+        return "stale", current
     return "conflict", None
 
 
@@ -824,7 +824,7 @@ def _check_existing_files(items, output_root, store=None):
     Returns:
         tuple[list, list, list]: Items to transfer, items whose content is
         already stored, and items already at their destination. Items that
-        replace an outdated file carry its SHA-1 in ``replaces``.
+        replace a stale file carry its SHA-1 in ``replaces``.
 
     Raises:
         DownloadError: If any destination holds something else, so that
@@ -858,11 +858,11 @@ def _check_existing_files(items, output_root, store=None):
                 status, value = _existing_file_status(item, destination, store)
                 if status == "skip":
                     skipped.append(value)
-                elif (status == "outdated"
+                elif (status == "stale"
                       and _listed_under_own_name(destination, listings)):
-                    outdated = replace(item, replaces=value)
-                    (stored if _in_store(store, item) else pending).append(outdated)
-                elif status == "outdated":
+                    stale = replace(item, replaces=value)
+                    (stored if _in_store(store, item) else pending).append(stale)
+                elif status == "stale":
                     conflicts.append(
                         item.relative_path.as_posix()
                         + " (another path differing only in letter case is "
@@ -1083,7 +1083,7 @@ def execute_download_plan(
         When they apply, ``skipped``, ``from_store``, ``copied``,
         ``replaced`` and ``unchanged`` list the paths found in place since the
         plan was made, placed from ``.hm/objects``, copied rather than
-        hard-linked, replacing an outdated file, or fetched to compare and
+        hard-linked, replacing a stale file, or fetched to compare and
         found unchanged. Each path is a ``str``, the catalogue path with
         forward slashes, where a ``DownloadItem`` holds a ``Path``; files in
         place when the plan was made are in ``plan.skipped_items`` only.
@@ -1135,7 +1135,7 @@ def execute_download_plan(
                  if item.relative_path not in planned_from_store]
         # Nor is a file replaced unless the approved plan said so.
         approved_replacements = {(item.relative_path, item.replaces)
-                                 for item in plan.outdated_items}
+                                 for item in plan.stale_items}
         unapproved = [item for item in items + stored if item.replaces
                       and (item.relative_path, item.replaces)
                       not in approved_replacements]
@@ -1450,7 +1450,7 @@ def _place_from_store(output_root, store, items, sha1):
     """
     Link or copy a stored object to each item's destination.
 
-    An outdated destination is replaced only while it still holds the bytes
+    A stale destination is replaced only while it still holds the bytes
     the plan found there; the same bytes are left in place and only staged.
     """
     placed = []
@@ -1461,7 +1461,7 @@ def _place_from_store(output_root, store, items, sha1):
                 output_root, item.relative_path, label="download destination")
             destination.parent.mkdir(parents=True, exist_ok=True)
             if item.replaces is not None and os.path.lexists(destination):
-                if not _still_outdated(store, item.replaces, destination):
+                if not _still_stale(store, item.replaces, destination):
                     placed.append((item, sha1, None,
                                    f"{name} changed during the download; "
                                    "it was kept"))
@@ -1518,8 +1518,8 @@ def _download_selected_into_store(remote_spec, worktree_path, items, store, resu
                    total_bytes=total_bytes)
 
 
-def _still_outdated(store, sha1, destination) -> bool:
-    """Return whether a destination still holds the outdated object ``sha1``."""
+def _still_stale(store, sha1, destination) -> bool:
+    """Return whether a destination still holds the stale object ``sha1``."""
     if store.is_linked(sha1, destination):
         return not store.changed(sha1)
     if destination.is_symlink() or not destination.is_file():

@@ -31,7 +31,7 @@ class DownloadItem:
             differs from ``relative_path``, as for a source with a prefix.
         sha1 (str, optional): SHA-1 of the file's content when the catalogue
             already knows it, for example from an earlier download.
-        replaces (str, optional): SHA-1 of an outdated file at the
+        replaces (str, optional): SHA-1 of a stale file at the
             destination that this item replaces. Its bytes stay in the
             object store.
     """
@@ -109,8 +109,9 @@ class DownloadPlan:
         stored_items (tuple[DownloadItem]): Files whose content is already in
             the object store; they are placed without a transfer.
 
-    Items whose ``replaces`` is set, listed by ``outdated_items``, replace an
-    earlier download that no longer matches its catalogue row.
+    Items whose ``replaces`` is set, listed by ``stale_items``, replace a
+    download that holds another version than its catalogue row: an earlier
+    one after the server changed, a later one after a checkout back.
     """
 
     items: tuple[DownloadItem, ...]
@@ -176,8 +177,8 @@ class DownloadPlan:
         return bool(self.file_count)
 
     @property
-    def outdated_items(self) -> tuple[DownloadItem, ...]:
-        """Items that replace an outdated file at their destination."""
+    def stale_items(self) -> tuple[DownloadItem, ...]:
+        """Items that replace a stale file at their destination."""
         return tuple(item for item in self.items + self.stored_items
                      if item.replaces is not None)
 
@@ -210,7 +211,7 @@ class DownloadPlan:
         Returns:
             str: File count, size and duration estimates, source, and destination.
             A plan using several remotes lists each with its file count. Further
-            lines count files placed from ``.hm/objects`` and outdated files to be
+            lines count files placed from ``.hm/objects`` and stale files to be
             replaced, and name files already downloaded. URL credentials, query
             parameters, and fragments are omitted.
         """
@@ -236,12 +237,12 @@ class DownloadPlan:
         if self.stored_items:
             skipped += (f"\nAlready in .hm/objects: {len(self.stored_items)} file(s) "
                         "(no transfer)")
-        outdated = self.outdated_items
-        if outdated:
-            skipped += (f"\nOutdated: {len(outdated)} file(s) will be replaced "
-                        "(old versions stay in .hm/objects)")
+        stale = self.stale_items
+        if stale:
+            skipped += (f"\nStale: {len(stale)} file(s) will be replaced "
+                        "(the replaced versions stay in .hm/objects)")
             unverified = sum(item.checksum is None and item.sha1 is None
-                             for item in outdated)
+                             for item in stale)
             if unverified:
                 skipped += (f"; {unverified} without a catalogued checksum are "
                             "fetched to compare and kept if unchanged")

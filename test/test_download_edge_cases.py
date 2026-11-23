@@ -382,7 +382,7 @@ def test_a_file_blocking_a_downloads_folder_is_kept(repo, server, monkeypatch):
     assert repo.objects.contains(sha1(b"charlie"))
 
 
-def test_an_outdated_file_replaced_by_a_folder_during_the_download_is_kept(
+def test_a_stale_file_replaced_by_a_folder_during_the_download_is_kept(
         repo, server, monkeypatch):
     files, fetched = server
     download(repo)
@@ -398,7 +398,7 @@ def test_an_outdated_file_replaced_by_a_folder_during_the_download_is_kept(
 
     fetch_hook(monkeypatch, replace_with_folder)
     plan, result = download(repo)
-    assert [item.relative_path.name for item in plan.outdated_items] == ["b.fits"]
+    assert [item.relative_path.name for item in plan.stale_items] == ["b.fits"]
     assert result["failed"] == 1
     assert result["errors"] == ["b.fits changed during the download; it was kept"]
     assert (path / "notes.txt").read_text() == "keep"

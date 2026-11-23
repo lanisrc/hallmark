@@ -83,7 +83,7 @@ this order:
     name only once complete and verified;
 
 2.  hard-link the stored object into the ``Worktree``, atomically replacing
-    an outdated earlier download whose bytes stay in ``Objects``;
+    a stale earlier download whose bytes stay in ``Objects``;
 
 3.  record its SHA-1 in the ``State``, read again under a lock; and
 

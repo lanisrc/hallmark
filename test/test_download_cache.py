@@ -321,7 +321,7 @@ def test_a_failed_save_is_recovered_by_the_next_run(repo, server, monkeypatch):
     assert "sha1" not in reopened.state.data.columns
     # Without a checksum nothing proves the links current; they are compared.
     plan, result = download(reopened)
-    assert len(plan.outdated_items) == 3
+    assert len(plan.stale_items) == 3
     assert sorted(fetched) == sorted(FILES)
     assert sorted(result["unchanged"]) == sorted(FILES) and "replaced" not in result
     assert result["staged"] == 3
@@ -382,7 +382,7 @@ def test_cli_reports_staging_and_recovers_on_a_quiet_rerun(repo, server,
     monkeypatch.setattr(Dothm, "save_state", original)
     result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
     assert result.exit_code == 0, result.output
-    assert "Outdated: 3 file(s) will be replaced" in result.output
+    assert "Stale: 3 file(s) will be replaced" in result.output
     assert "3 without a catalogued checksum are fetched to compare" in result.output
     assert ("Fetched 3 file(s) to compare; they were already up to date"
             in result.output)
@@ -523,8 +523,8 @@ def test_a_file_changed_upstream_is_replaced_and_the_old_version_kept(repo, serv
     fetched.clear()
     plan = repo.plan_download(all_files=True)
     assert [(item.relative_path.name, item.replaces)
-            for item in plan.outdated_items] == [("b.fits", sha1(b"bravo"))]
-    assert "Outdated: 1 file(s) will be replaced" in plan.summary()
+            for item in plan.stale_items] == [("b.fits", sha1(b"bravo"))]
+    assert "Stale: 1 file(s) will be replaced" in plan.summary()
     result = repo.download(plan, approved=True)
     assert fetched == ["b.fits"] and result["replaced"] == ["b.fits"]
     path = repo.worktree / "b.fits"
@@ -555,7 +555,7 @@ def test_a_file_touched_upstream_is_compared_by_its_content(repo, server,
     repo.add(ROOT)
     fetched.clear()
     plan, result = download(repo)
-    assert [item.relative_path.name for item in plan.outdated_items] == ["b.fits"]
+    assert [item.relative_path.name for item in plan.stale_items] == ["b.fits"]
     assert "1 without a catalogued checksum are fetched to compare" in plan.summary()
     assert fetched == ["b.fits"] and result[outcome] == ["b.fits"]
     assert path.read_bytes() == content
@@ -623,41 +623,41 @@ def test_a_checkout_reports_downloads_left_from_the_other_branch(
     assert result.exit_code == 0, result.output
     assert result.output == (
         'Switched to branch "main".\n'
-        "Outdated downloads: 1 file(s) (run hm download; 1 in .hm/objects)\n")
+        "Stale downloads: 1 file(s) (run hm download; 1 in .hm/objects)\n")
     path = repo.worktree / "b.fits"
     assert path.read_bytes() == version_two
     status = Repo(repo.worktree).status()
-    assert (status["outdated"], status["outdated_stored"]) == (["b.fits"], 1)
+    assert (status["stale"], status["stale_stored"]) == (["b.fits"], 1)
     assert status["worktree"] == {"modified": [], "deleted": []}
     result = CliRunner().invoke(hallmark, ["status"])
     assert result.output == ("On branch main\n\n"
-                             "Outdated downloads (run hm download; "
+                             "Stale downloads (run hm download; "
                              "1 in .hm/objects):\n  b.fits\n")
 
     fetched.clear()
     result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
     assert result.exit_code == 0, result.output
     assert fetched == [] and path.read_bytes() == b"bravo"
-    assert Repo(repo.worktree).status()["outdated"] == []
+    assert Repo(repo.worktree).status()["stale"] == []
     result = CliRunner().invoke(hallmark, ["status"])
     assert result.output == (
         "On branch main\n\nnothing to commit, remote catalog unchanged\n")
 
 
-def test_outdated_downloads_count_the_versions_in_the_store(repo, server,
+def test_stale_downloads_count_the_versions_in_the_store(repo, server,
                                                             monkeypatch):
     two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised")
     repo.objects.discard(sha1(b"bravo"))
     repo.checkout("main")
     status = repo.status()
-    assert (status["outdated"], status["outdated_stored"]) == (["b.fits"], 0)
+    assert (status["stale"], status["stale_stored"]) == (["b.fits"], 0)
     # As the count says, the download must transfer it.
     plan = repo.plan_download(all_files=True)
-    assert [item.relative_path.name for item in plan.outdated_items] == ["b.fits"]
+    assert [item.relative_path.name for item in plan.stale_items] == ["b.fits"]
     assert plan.stored_items == ()
 
 
-def test_files_written_by_the_user_are_not_outdated(repo, server, monkeypatch):
+def test_files_written_by_the_user_are_not_stale(repo, server, monkeypatch):
     two_versions_on_two_branches(repo, server, monkeypatch, b"BRAVO")
     repo.checkout("main")
     (repo.worktree / "notes.txt").write_text("my notes")
@@ -668,7 +668,7 @@ def test_files_written_by_the_user_are_not_outdated(repo, server, monkeypatch):
     path.write_bytes(b"ALPHA")
     os.link(path, repo.worktree / "a-backup.fits")
     status = repo.status()
-    assert status["outdated"] == ["b.fits"]
+    assert status["stale"] == ["b.fits"]
     assert status["untracked"] == ["a-backup.fits", "notes.txt"]
 
 
@@ -690,7 +690,7 @@ def test_status_resolves_each_download_once(repo, server, monkeypatch):
 
 @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0,
                     reason="root reads folders whatever their permissions")
-def test_a_checkout_reports_outdated_downloads_beside_an_unreadable_folder(
+def test_a_checkout_reports_stale_downloads_beside_an_unreadable_folder(
         repo, server, monkeypatch):
     from click.testing import CliRunner
 
@@ -710,10 +710,10 @@ def test_a_checkout_reports_outdated_downloads_beside_an_unreadable_folder(
     assert result.exit_code == 0, result.output
     assert result.output == (
         'Switched to branch "main".\n'
-        "Outdated downloads: 1 file(s) (run hm download; 1 in .hm/objects)\n")
+        "Stale downloads: 1 file(s) (run hm download; 1 in .hm/objects)\n")
 
 
-def test_unusable_rows_do_not_stop_the_outdated_report(repo, server, monkeypatch):
+def test_unusable_rows_do_not_stop_the_stale_report(repo, server, monkeypatch):
     two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised",
                                  linked=False)
     repo.checkout("main")
@@ -726,7 +726,7 @@ def test_unusable_rows_do_not_stop_the_outdated_report(repo, server, monkeypatch
     path = repo.worktree / "c.fits"
     path.unlink()
     path.write_bytes(b"alpha")
-    assert Repo(repo.worktree).outdated_downloads() == (["b.fits"], 1)
+    assert Repo(repo.worktree).stale_downloads() == (["b.fits"], 1)
 
 
 def published_sums_repo(tmp_path, monkeypatch, files):
@@ -737,7 +737,7 @@ def published_sums_repo(tmp_path, monkeypatch, files):
     return repo
 
 
-def test_an_outdated_copy_is_replaced_where_links_are_unavailable(tmp_path, server,
+def test_a_stale_copy_is_replaced_where_links_are_unavailable(tmp_path, server,
                                                                   monkeypatch):
     files, fetched = server
     repo = published_sums_repo(tmp_path, monkeypatch, files)
@@ -756,7 +756,7 @@ def test_an_outdated_copy_is_replaced_where_links_are_unavailable(tmp_path, serv
 
 
 @pytest.mark.parametrize("linked", [True, False])
-def test_an_edited_outdated_file_is_a_conflict(tmp_path, server, monkeypatch,
+def test_an_edited_stale_file_is_a_conflict(tmp_path, server, monkeypatch,
                                                linked):
     files, fetched = server
     repo = published_sums_repo(tmp_path, monkeypatch, files)
@@ -776,7 +776,7 @@ def test_an_edited_outdated_file_is_a_conflict(tmp_path, server, monkeypatch,
     assert path.read_bytes() == b"my notes" and fetched == []
 
 
-def test_an_outdated_file_changed_during_the_download_is_kept(repo, server,
+def test_a_stale_file_changed_during_the_download_is_kept(repo, server,
                                                               monkeypatch):
     files, fetched = server
     download(repo)
@@ -810,7 +810,7 @@ def test_a_replacement_needs_the_plan_that_listed_it(repo, server):
     path = repo.worktree / "b.fits"
     path.unlink()
     plan = repo.plan_download(all_files=True)
-    assert plan.outdated_items == ()
+    assert plan.stale_items == ()
     repo.objects.materialize(sha1(b"bravo"), path)
     fetched.clear()
     result = repo.download(plan, approved=True)
@@ -819,7 +819,7 @@ def test_a_replacement_needs_the_plan_that_listed_it(repo, server):
     assert path.read_bytes() == b"bravo"
 
 
-def test_an_outdated_file_under_another_letter_case_is_a_conflict(repo, server,
+def test_a_stale_file_under_another_letter_case_is_a_conflict(repo, server,
                                                                   monkeypatch):
     from hallmark.remote import download as download_module
 
@@ -873,11 +873,11 @@ def test_cli_lists_and_reports_replaced_files(repo, server, monkeypatch):
     monkeypatch.chdir(repo.worktree)
     result = CliRunner().invoke(hallmark, ["download", "--all", "--dry-run"])
     assert result.exit_code == 0, result.output
-    assert "  b.fits (replaces an outdated file)" in result.output
+    assert "  b.fits (replaces a stale file)" in result.output
     result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
     assert result.exit_code == 0, result.output
-    assert "Outdated: 1 file(s) will be replaced" in result.output
-    assert ("Replaced 1 outdated file(s); old versions stay in .hm/objects"
+    assert "Stale: 1 file(s) will be replaced" in result.output
+    assert ("Replaced 1 stale file(s); the replaced versions stay in .hm/objects"
             in result.output)
 
 

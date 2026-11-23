@@ -139,8 +139,8 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
         click.echo(f"Placed {len(from_store)} file(s) from .hm/objects")
     replaced = results.get("replaced", [])
     if replaced:
-        click.echo(f"Replaced {len(replaced)} outdated file(s); "
-                   "old versions stay in .hm/objects")
+        click.echo(f"Replaced {len(replaced)} stale file(s); "
+                   "the replaced versions stay in .hm/objects")
     unchanged = results.get("unchanged", [])
     if unchanged:
         click.echo(f"Fetched {len(unchanged)} file(s) to compare; "
@@ -330,8 +330,8 @@ def info(repo):
     click.echo(f'hallmark worktree: "{repo.worktree}"')
 
 
-def _outdated_hint(stored: int) -> str:
-    """Say how to bring outdated downloads in line, and how many need no transfer."""
+def _stale_hint(stored: int) -> str:
+    """Say how to bring stale downloads in line, and how many need no transfer."""
     return f"run hm download; {stored} in .hm/objects"
 
 
@@ -385,16 +385,16 @@ def status(repo):
         click.secho("Untracked files:", fg="red")
         for path in untracked:
             click.echo("  " + click.style(path, fg="red"))
-    outdated = snapshot["outdated"]
-    if outdated:
+    stale = snapshot["stale"]
+    if stale:
         click.echo("")
-        hint = _outdated_hint(snapshot["outdated_stored"])
-        click.secho(f"Outdated downloads ({hint}):", fg="red")
-        for path in outdated:
+        hint = _stale_hint(snapshot["stale_stored"])
+        click.secho(f"Stale downloads ({hint}):", fg="red")
+        for path in stale:
             click.echo("  " + click.style(path, fg="red"))
 
     if not any((staged["state"], staged["added"], staged["modified"], staged["deleted"],
-                worktree["modified"], worktree["deleted"], untracked, outdated)):
+                worktree["modified"], worktree["deleted"], untracked, stale)):
         click.echo("")
         if snapshot.get("remote_catalog"):
             click.echo("nothing to commit, remote catalog unchanged")
@@ -897,7 +897,7 @@ def checkout(repo, target_branch):
     Local files tracked by hallmark are rewritten from TARGET's state;
     unrelated files are left alone unless they block restoration of a
     tracked path. A remote catalog's checkout switches only the catalog:
-    downloads that now hold another version are reported as outdated, and
+    downloads that now hold another version are reported as stale, and
     `hm download` brings them in line, from .hm/objects without a transfer
     where they are stored.
     """
@@ -917,10 +917,10 @@ def checkout(repo, target_branch):
         click.echo(f'Switched to branch "{snapshot["current"]}".')
     if is_remote_catalog(repo.state):
         with _translate_cli_errors(*_REPO_READ_ERRORS):
-            outdated, stored = repo.outdated_downloads()
-        if outdated:
-            click.echo(f"Outdated downloads: {len(outdated)} file(s) "
-                       f"({_outdated_hint(stored)})")
+            stale, stored = repo.stale_downloads()
+        if stale:
+            click.echo(f"Stale downloads: {len(stale)} file(s) "
+                       f"({_stale_hint(stored)})")
 
 
 @hallmark.command(short_help="Download files from the configured data remote.")
@@ -973,7 +973,7 @@ def download(repo, files, tsv_names, download_all, filters, fmt, remote_name,
                 (item, ["from .hm/objects"]) for item in plan.stored_items]
             for item, notes in listed[:20]:
                 if item.replaces:
-                    notes = notes + ["replaces an outdated file"]
+                    notes = notes + ["replaces a stale file"]
                 note = f" ({', '.join(notes)})" if notes else ""
                 click.echo(f"  {item.relative_path.as_posix()}{note}")
             if plan.file_count > 20:

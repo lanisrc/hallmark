@@ -107,7 +107,7 @@ def test_plan_is_immutable_and_copies_input_sequences(tmp_path):
         plan.items[0].size_bytes = 4
 
 
-def test_plan_summary_counts_outdated_files(tmp_path):
+def test_plan_summary_counts_stale_files(tmp_path):
     old = "A" * 40
     plan = DownloadPlan(
         (DownloadItem(Path("a.bin"), replaces=old),
@@ -115,10 +115,10 @@ def test_plan_summary_counts_outdated_files(tmp_path):
          DownloadItem(Path("c.bin"))),
         "https://source.test/", tmp_path,
         stored_items=(DownloadItem(Path("d.bin"), sha1="d" * 40, replaces="e" * 40),))
-    assert [item.relative_path.name for item in plan.outdated_items] == [
+    assert [item.relative_path.name for item in plan.stale_items] == [
         "a.bin", "b.bin", "d.bin"]
     assert plan.items[0].replaces == "a" * 40
-    assert ("Outdated: 3 file(s) will be replaced (old versions stay in "
+    assert ("Stale: 3 file(s) will be replaced (the replaced versions stay in "
             ".hm/objects); 1 without a catalogued checksum are fetched to "
             "compare and kept if unchanged") in plan.summary()
     with pytest.raises(ValueError, match="replaces"):
