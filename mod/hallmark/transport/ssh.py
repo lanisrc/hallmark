@@ -67,7 +67,8 @@ def parse_hash_output(output, requested, algorithm):
         dict[str, str]: Digest for each catalogue path.
 
     Raises:
-        DownloadError: If a line is escaped, unexpected or missing.
+        DownloadError: If a line is escaped or unexpected, or a requested
+            path has no line; up to three such paths are named.
     """
     try:
         lines = output.decode("utf-8").splitlines()
@@ -85,10 +86,13 @@ def parse_hash_output(output, requested, algorithm):
         if name not in requested or not is_valid_checksum(algorithm, digest):
             raise DownloadError("Unexpected server checksum output")
         digests[requested[name]] = digest.lower()
-    missing = set(requested.values()) - set(digests)
+    missing = sorted(set(requested.values()) - set(digests))
     if missing:
+        more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
         raise DownloadError(
-            f"The server reported no checksum for {len(missing)} file(s)")
+            f"The server reported no checksum for {len(missing)} file(s): "
+            + ", ".join(missing[:3]) + more
+            + "; check that the account can read them")
     return digests
 
 
@@ -237,13 +241,15 @@ class SshBackend(DataBackend):
         capture_stderr=False,
         report_progress=False,
         action="SSH operation",
+        ok_status=(0,),
     ):
         """
         Run an OpenSSH command with output limits and a total time limit.
 
         Optionally bound a downloaded metadata file's size or report received
         dataset bytes. Always stop and reap the client before returning.
-        ``action`` names the operation if the client fails.
+        ``action`` names the operation if the client fails, which is an exit
+        status outside ``ok_status``.
         """
         output = bytearray()
         stderr_size = 0
@@ -298,7 +304,7 @@ class SshBackend(DataBackend):
                                 )
                 self.context.check_cancelled()
                 report_bytes()
-                if process.wait() != 0:
+                if process.wait() not in ok_status:
                     # stderr is untrusted and may contain echoed credentials/paths.
                     # SFTP exits do not reliably distinguish absence from auth errors.
                     raise DownloadError(
@@ -396,6 +402,7 @@ class SshBackend(DataBackend):
 
         Needs a login shell with GNU-style ``md5sum``/``sha*sum`` and
         ``xargs -0``; accounts limited to SFTP report a capability error.
+        A file the tool cannot read is named in a DownloadError.
         """
         tool = HASH_TOOLS.get(algorithm)
         if tool is None:
@@ -416,7 +423,10 @@ class SshBackend(DataBackend):
                         self.ssh + self._ssh_options()
                         + ["--", self.context.remote.host, f"xargs -0 {tool} --"],
                         timeout=self.context.settings.transfer_timeout, data=data,
-                        limit=len(data) + 256 * len(requested))
+                        limit=len(data) + 256 * len(requested),
+                        # xargs: the tool ran and failed on some files; the
+                        # output has the digests of the others
+                        ok_status=(0, 123))
             except TransferCancelled:
                 raise
             except DownloadError:
