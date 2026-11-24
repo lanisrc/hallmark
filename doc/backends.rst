@@ -29,7 +29,10 @@ implementations:
   (``true`` for public buckets), ``page_size`` (objects per listing request, at
   most 1000) and ``etag_md5`` (``auto`` treats single-part ETags as MD5
   checksums; leave it unset for buckets that encrypt objects with KMS or
-  customer keys, whose ETags are not checksums).
+  customer keys, whose ETags are not checksums). Each download is compared
+  with the checksum S3 stores for the object, which needs boto3 1.36 or later
+  and, for CRC32C and CRC64NVME, the ``awscrt`` package; the ``s3`` extra
+  installs both.
 
 Without an explicit backend, Hallmark selects one from the data URL:
 ``ssh`` for SSH and SFTP URLs, ``s3`` for S3 URLs, ``webdav`` for ``webdav://`` and ``webdavs://``

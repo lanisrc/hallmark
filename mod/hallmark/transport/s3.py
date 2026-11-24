@@ -147,9 +147,13 @@ class S3Backend(DataBackend):
             exc (Exception): A botocore error.
             key (str): The object's key, or the prefix of a listing.
         """
-        from botocore.exceptions import ClientError
+        from botocore.exceptions import ClientError, FlexibleChecksumError
 
         where = f"s3://{self.bucket}/{key}"
+        if isinstance(exc, FlexibleChecksumError):
+            return DownloadError(
+                f"Checksum mismatch for {where}: the bytes received do not "
+                "match the checksum S3 stores")
         if isinstance(exc, ClientError):
             code = str(exc.response.get("Error", {}).get("Code", "unknown"))
             if code in _MISSING:
@@ -273,7 +277,16 @@ class S3Backend(DataBackend):
         return None, None
 
     def fetch(self, relative_path, destination, *, chunk_size=8192):
-        """Stream one object to the destination, checking for cancellation."""
+        """
+        Stream one object to the destination, checking for cancellation.
+
+        botocore compares the bytes with the checksum S3 stores for the
+        object; CRC32C and CRC64NVME need the ``awscrt`` package, which the
+        ``s3`` extra installs.
+
+        Raises:
+            DownloadError: If the request fails or the bytes do not match.
+        """
         from botocore.exceptions import BotoCoreError, ClientError
 
         self.prepare()

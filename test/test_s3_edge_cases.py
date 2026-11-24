@@ -216,3 +216,41 @@ def test_a_refusal_names_the_profile_it_used(s3, monkeypatch, tmp_path):
     with OperationContext(RemoteSpec.from_url(URL, "lab")) as context:
         error = context.transport._error(client_error("AccessDenied"), "m87/a.h5")
     assert isinstance(error, AccessRefused) and error.profile == "lab"
+
+
+@pytest.mark.parametrize("algorithm, stored", [
+    ("crc32", "VU5SDg=="),
+    ("crc64nvme", "DvQSAirDeUw="),   # what S3 keeps when the uploader chose none
+])
+def test_bytes_that_differ_from_the_stored_checksum_are_refused(
+        monkeypatch, tmp_path, algorithm, stored):
+    # the endpoint reports the checksum of b"good bytes" and sends other bytes
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "10")
+            self.send_header(f"x-amz-checksum-{algorithm}", stored)
+            self.send_header("x-amz-checksum-type", "FULL_OBJECT")
+            self.end_headers()
+            self.wfile.write(b"BAD! bytes")
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "aws-config"))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        remote = RemoteSpec.from_url("s3://bucket/data/", backend_options={
+            "endpoint_url": f"http://127.0.0.1:{server.server_port}",
+            "addressing_style": "path", "anonymous": True, "region": "us-east-1"})
+        with OperationContext(remote) as context:
+            with pytest.raises(DownloadError, match="Checksum mismatch for "
+                               "s3://bucket/data/obs.fits"):
+                context.transport.fetch("obs.fits", tmp_path / "obs.fits")
+    finally:
+        server.shutdown()
+        server.server_close()
