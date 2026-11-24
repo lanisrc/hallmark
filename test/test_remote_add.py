@@ -981,6 +981,31 @@ def test_keep_missing_names_the_files_it_keeps(tmp_path, monkeypatch, remote_lis
             + "  ... and 2 more\n") in output.output
 
 
+def test_add_counts_the_files_without_a_checksum(tmp_path, monkeypatch, remote_listing):
+    pages, _ = remote_listing
+    names = ("a.fits", "b.fits", "c.fits")
+    pages[""] = _listing(*names, "SHA256SUMS", sizes=dict.fromkeys(names, 4))
+    pages["SHA256SUMS"] = "a" * 64 + "  a.fits\n"
+    repo = Repo.init(tmp_path / "data")
+    rows = repo.add(ROOT, filter="*.fits")
+    # only a.fits has a published checksum
+    assert rows.attrs["unverified"] == ["b.fits", "c.fits"]
+    # a download records the SHA-1 this way; the next one is checked against it
+    repo.state.data.loc[repo.state.data.path == "c.fits", "sha1"] = "3" * 40
+    repo.dothm.save_state(repo.state)
+    monkeypatch.chdir(repo.worktree)
+    output = CliRunner().invoke(hallmark, ["add", ROOT, "--filter", "*.fits"])
+    assert output.exit_code == 0, output.output
+    assert ("1 of 3 file(s) have no checksum; their first download cannot be "
+            "verified\n") in output.output
+    # nothing is said when every file has one
+    pages["SHA256SUMS"] = "".join(
+        f"{digit * 64}  {name}\n" for digit, name in zip("abc", names))
+    output = CliRunner().invoke(hallmark, ["add", ROOT, "--filter", "*.fits"])
+    assert output.exit_code == 0, output.output
+    assert "have no checksum" not in output.output
+
+
 def test_known_sha1_is_kept_only_for_unchanged_files(tmp_path, remote_listing):
     pages, _ = remote_listing
     pages[""] = _listing("a.fits", "b.fits", sizes={"a.fits": 4, "b.fits": 5})

@@ -744,7 +744,9 @@ def add_remote(repo, value, *, fmt=None, filter=None, auth=None, backend=None,
         ``attrs["removed"]`` lists catalogued paths that the server no longer
         has and that were removed, ``attrs["kept_missing"]`` those that were
         kept, ``attrs["changed"]`` downloaded paths whose file it reports
-        changed, ``attrs["skipped"]`` the :class:`PathClash` of each path
+        changed, ``attrs["unverified"]`` paths with neither a published
+        checksum nor a known SHA-1, so that their download cannot be
+        verified, ``attrs["skipped"]`` the :class:`PathClash` of each path
         left out, and ``attrs["case_clashes"]`` groups of catalogue paths
         that differ only in letter case.
 
@@ -907,6 +909,8 @@ def add_remote(repo, value, *, fmt=None, filter=None, auth=None, backend=None,
     result.attrs["removed"] = missing if prune else []
     result.attrs["kept_missing"] = missing if not prune else []
     result.attrs["changed"] = changed
+    result.attrs["unverified"] = sorted(
+        row["path"] for row in rows if not _digests(row))
     result.attrs["case_clashes"] = _case_clashes(
         [row["path"] for row in rows], [row["path"] for row in others])
     return result

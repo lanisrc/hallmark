@@ -618,6 +618,10 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
             click.echo(f"  {path}")
         if len(changed) > 10:
             click.echo(f"  ... and {len(changed) - 10} more")
+    unverified = pf.attrs.get("unverified", [])
+    if unverified:
+        click.echo(f"{len(unverified)} of {len(pf)} file(s) have no checksum; "
+                   "their first download cannot be verified")
 
     # display unmatched files that were skipped
     unmatched = pf.attrs.get("unmatched", [])
