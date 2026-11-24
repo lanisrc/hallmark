@@ -25,10 +25,12 @@ import re
 import parse
 from collections.abc import Iterator
 from glob import escape as glob_escape, glob
+from numbers import Real
 from pathlib import Path
 from string import Formatter
 
 import pandas as pd
+from pandas.api.types import is_object_dtype, is_string_dtype
 
 from .utils import (
     find_encoding_for_format,
@@ -137,7 +139,9 @@ class ParaFrame(pd.DataFrame):
             **kwargs: Column names and the values to keep. A list or tuple
                 keeps the rows equal to any of its elements; any other value
                 keeps the rows equal to it. Rows whose value is missing (NaN,
-                None or ``<NA>``) never match a single value.
+                None or ``<NA>``) never match a single value. A number also
+                keeps the rows whose text reads as that number, so ``95``
+                finds ``095``; text is compared as text.
 
         Returns:
             ParaFrame: The rows that satisfy any of the conditions.
@@ -155,6 +159,16 @@ class ParaFrame(pd.DataFrame):
             # otherwise, use eq to check for equality
             else:
                 condition = self[column].eq(value)
+            # one zero-padded name keeps a whole column as text, where no
+            # number equals "095" or "100"; compare those by their value
+            numbers = [item for item in
+                       (value if isinstance(value, (tuple, list)) else [value])
+                       if isinstance(item, Real) and not isinstance(item, bool)
+                       and item == item]
+            if numbers and (is_object_dtype(self[column])
+                            or is_string_dtype(self[column])):
+                condition = condition.fillna(False) | pd.to_numeric(
+                    self[column], errors="coerce").isin(numbers)
             # Update the mask to include rows that satisfy the current condition
             mask |= condition.fillna(False)
         # Return a new DataFrame containing only the rows that satisfy the mask

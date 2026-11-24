@@ -124,6 +124,11 @@ This keeps the file index in memory.
 Emma can pass the selected paths to her analysis tools;
 filtering the index does not modify the data files.
 
+A field's values keep the text of the file names, so a zero-padded day such
+as ``095`` stays ``095`` and makes its column text.
+A number given to ``filter`` still finds it: ``data.filter(day=95)`` selects
+the files of day ``095``.
+
 
 6. CLI: Private Lab Data over SSH
 ---------------------------------
