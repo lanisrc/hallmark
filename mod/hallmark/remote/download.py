@@ -1081,9 +1081,12 @@ def execute_download_plan(
         ``errors`` keys. Individual transfer failures are recorded here,
         each naming its file.
         When they apply, ``skipped``, ``from_store``, ``copied``,
-        ``replaced`` and ``unchanged`` list the paths already in place,
-        placed from ``.hm/objects``, copied rather than hard-linked, replacing
-        an outdated file, or fetched to compare and found unchanged.
+        ``replaced`` and ``unchanged`` list the paths found in place since the
+        plan was made, placed from ``.hm/objects``, copied rather than
+        hard-linked, replacing an outdated file, or fetched to compare and
+        found unchanged. Each path is a ``str``, the catalogue path with
+        forward slashes, where a ``DownloadItem`` holds a ``Path``; files in
+        place when the plan was made are in ``plan.skipped_items`` only.
         ``staged`` counts the SHA-1s staged in the catalogue, and
         ``catalog_upgraded`` is True when an older catalogue was given its
         sources first. ``staging_note`` or ``staging_error`` says why SHA-1s

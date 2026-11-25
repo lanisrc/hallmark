@@ -20,6 +20,8 @@ class DownloadItem:
 
     Attributes:
         relative_path (Path): Catalogue path, relative to the destination.
+            Download results and the catalogue's ``path`` column hold the
+            same path as text: ``relative_path.as_posix()``.
         checksum (str | tuple, optional): Digest or (algorithm, digest) pair.
         size_bytes (int, optional): Recorded file size; None if unknown.
         mtime (str, optional): Recorded modification time; None if unknown.

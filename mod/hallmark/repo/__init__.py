@@ -447,7 +447,8 @@ class Repo:
             ``errors`` keys. Also stored in ``download_result``. Individual
             transfer failures are recorded in ``failed`` and ``errors``. The
             optional keys are described in
-            ``hallmark.remote.download.execute_download_plan``.
+            ``hallmark.remote.download.execute_download_plan``. Paths in the
+            result are ``str``; the plan's items hold them as ``Path``.
 
         Raises:
             TypeError: If ``plan`` is not a DownloadPlan.
@@ -692,7 +693,12 @@ class Repo:
                 Only the field ``aspin`` takes a rule.
 
         Returns:
-            dict: Updated configuration dictionary.
+            dict: Updated configuration dictionary. Its ``remote`` entry has
+            the shape ``config.yml`` stores: absent without a remote, one
+            mapping when ``set_config`` alone set the remote, and a list of
+            mappings once ``add`` or a second remote wrote it.
+            ``hallmark.repo.config.normalize_remotes`` reads every shape as
+            a list.
 
         Raises:
             ValueError: If a value is invalid, or the new format does not suit the
