@@ -152,6 +152,15 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
             click.echo(f"  {path}")
     if results.get("catalog_upgraded"):
         click.echo("Recorded this older catalog's source, as hm add URL does")
+    succeeded = results["succeeded"]
+    failed = results["failed"]
+    total_mb = results["total_bytes"] / (1024 * 1024)
+    # Files placed from the store were not downloaded again.
+    transferred = succeeded - len(from_store)
+    if failed == 0 and (transferred or not (from_store or results.get("staged"))):
+        click.echo(
+            f"Successfully downloaded {transferred} files "f"({total_mb:.1f} MB)")
+    # What is left to do comes after what was done.
     if results.get("staged"):
         click.echo(f"Staged SHA-1 for {results['staged']} file(s); "
                    "run hm commit to record them")
@@ -160,16 +169,7 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
     if results.get("staging_error"):
         click.echo(results["staging_error"], err=True)
         click.echo("Run hm download again to record them.", err=True)
-    succeeded = results["succeeded"]
-    failed = results["failed"]
-    total_mb = results["total_bytes"] / (1024 * 1024)
-    # If there were no failed downloads, report success and exit.
-    # Files placed from the store were not downloaded again.
-    transferred = succeeded - len(from_store)
     if failed == 0:
-        if transferred or not (from_store or results.get("staged")):
-            click.echo(
-                f"Successfully downloaded {transferred} files "f"({total_mb:.1f} MB)")
         if results.get("staging_error"):
             raise ClickException("Downloaded files were not recorded")
         # bail out of the function early since there are no errors to report
@@ -617,8 +617,9 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
             click.echo(f"  ... and {len(kept) - 10} more")
     changed = pf.attrs.get("changed", [])
     if changed:
+        # Downloading first puts the new rows and their SHA-1s in one commit.
         click.echo(f"Changed upstream ({len(changed)}); run hm download to "
-                   "replace the local copies:")
+                   "replace the local copies, then hm commit:")
         for path in changed[:10]:
             click.echo(f"  {path}")
         if len(changed) > 10:

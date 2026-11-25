@@ -1039,8 +1039,8 @@ def test_readding_a_source_lists_files_changed_on_the_server(tmp_path, remote_li
     monkeypatch.chdir(repo.worktree)
     result = CliRunner().invoke(hallmark, ["add", ROOT])
     assert result.exit_code == 0, result.output
-    assert ("Changed upstream (2); run hm download to replace the local copies:\n"
-            "  b.fits\n  d.fits\n") in result.output
+    assert ("Changed upstream (2); run hm download to replace the local copies, "
+            "then hm commit:\n  b.fits\n  d.fits\n") in result.output
 
 
 def test_remote_name_selects_or_creates_a_remote(tmp_path, remote_listing):

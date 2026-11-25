@@ -403,6 +403,8 @@ def test_reprocessed_release(world):
     assert_payloads(world, survey, [REDROCK_23040,
                                     "230/23042/redrock-main-dark-23042.fits"])
     run(world, "commit", "-m", "Absorb the iron reprocessing", cwd=survey)
+    # Downloading before the commit puts the refresh and the SHA-1s in one.
+    assert "Changes to be committed" not in run(world, "status", cwd=survey).stdout
 
     switched = run(world, "checkout", "iron-v1", cwd=survey)
     assert "Placed 1 file(s) from .hm/objects" in switched.text

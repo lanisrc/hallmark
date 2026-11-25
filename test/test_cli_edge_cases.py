@@ -88,6 +88,16 @@ def test_download_reports_existing_copied_and_unrecorded_files(monkeypatch):
     assert "Successfully downloaded 1 files" in result.output
 
 
+def test_download_names_the_next_step_last(monkeypatch):
+    _fake_download_repo(monkeypatch, _plan(), {
+        "succeeded": 1, "failed": 0, "total_bytes": 8, "errors": [], "staged": 1})
+    result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert result.output.endswith(
+        "Successfully downloaded 1 files (0.0 MB)\n"
+        "Staged SHA-1 for 1 file(s); run hm commit to record them\n")
+
+
 def test_download_lists_every_error_when_there_are_few(monkeypatch):
     _fake_download_repo(monkeypatch, _plan(2), {
         "succeeded": 1, "failed": 1, "total_bytes": 8,
@@ -243,9 +253,10 @@ def test_add_lists_ten_files_changed_upstream_and_counts_the_rest(
     monkeypatch.chdir(repo.worktree)
     result = CliRunner().invoke(hallmark, ["add", ONE])
     assert result.exit_code == 0, result.output
-    assert ("Changed upstream (12); run hm download to replace the local "
-            "copies:") in result.output
-    changed = result.output.split("replace the local copies:\n")[1]
+    hint = ("Changed upstream (12); run hm download to replace the local "
+            "copies, then hm commit:\n")
+    assert hint in result.output
+    changed = result.output.split(hint)[1]
     assert "  f09.fits\n" in changed
     assert "f10.fits" not in changed
     assert "  ... and 2 more" in changed
