@@ -196,8 +196,10 @@ class Dothm(Repo):
         """
         Create a ``.hm`` git repository, with ``main`` as its first branch.
 
-        A repository without commits gets a ``README.md`` and an initial
-        commit, so it always has a ``HEAD``.
+        A repository without commits gets an initial commit, so it always
+        has a ``HEAD``. The commit holds a ``README.md`` and an empty
+        catalogue: the ``config.yml`` of ``config_template``, ``meta.yml``
+        and ``data.tsv``. Nothing is left staged.
 
         Args:
             *args: Positional arguments of ``git.Repo.init``, such as the path.
@@ -228,8 +230,13 @@ class Dothm(Repo):
     See https://lanisrc.github.io/hallmark/ for `hallmark` usage.
     """,
                 encoding="utf-8")
-            # add the README.md file to the git index and commit it
-            dothm.index.add([readme_path])
+            # the empty catalogue belongs to the first commit: left staged, it
+            # reads as a change the user made, and checkout refuses to switch
+            (dothm.path / "config.yml").write_text(
+                cls.config_template(), encoding="utf-8")
+            dothm.write_yaml({}, "meta")
+            dothm.write_tsv(State().data, "data")
+            dothm.index.add(["README.md", "config.yml", "meta.yml", "data.tsv"])
             dothm.index.commit("Initial commit: local `.hm` repository")
 
         return dothm
@@ -261,9 +268,10 @@ remote:
         """
         Clone a ``.hm`` git repository.
 
-        A clone of a repository that holds only its initial ``README.md``
-        commit gets a ``config.yml`` from ``config_template``, an empty
-        ``meta.yml`` and an empty ``data.tsv``, staged but not committed.
+        Before v0.3.0 the initial commit held only ``README.md``. A clone of
+        such a repository with nothing else committed gets a ``config.yml``
+        from ``config_template``, an empty ``meta.yml`` and an empty
+        ``data.tsv``, staged but not committed.
 
         Args:
             url (str): Git URL or path of the ``.hm`` repository to clone.

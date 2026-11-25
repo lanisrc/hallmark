@@ -335,8 +335,7 @@ def test_checkout_of_the_current_branch_after_init_says_so(tmp_path, monkeypatch
 
     assert result.exit_code == 0, result.output
     assert result.output == 'Already on branch "main".\n'
-    assert Repo(tmp_path / "data").status()["staged"]["state"] == [
-        "config.yml", "data.tsv", "meta.yml"]
+    assert Repo(tmp_path / "data").status()["staged"]["state"] == []
 
 
 def test_log_prints_nothing_on_a_branch_without_commits(tmp_path, monkeypatch):

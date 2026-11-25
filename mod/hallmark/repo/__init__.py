@@ -253,6 +253,7 @@ class Repo:
 
         Existing destination files are preserved; an existing ``.hm``
         is rejected. Initialization does not discover or download data.
+        The empty catalogue is the first commit, so nothing is staged.
 
         Args:
             path (Path | str): Worktree or bare ``.hm`` repository destination.
@@ -270,12 +271,7 @@ class Repo:
         if dothm_path.exists() or dothm_path.is_symlink():
             raise DestinationExistsError(
                 f"Hallmark repository already exists: {dothm_path}")
-        dothm = Dothm.init(dothm_path)
-        (dothm.path / "config.yml").write_text(Dothm.config_template(),
-                                               encoding="utf-8")
-        dothm.write_yaml({}, "meta")
-        dothm.write_tsv(State().data, "data")
-        dothm.index.add(["config.yml", "meta.yml", "data.tsv"])
+        Dothm.init(dothm_path)
         if worktree_path is not None:
             Worktree.init(worktree_path)
         return cls(path)

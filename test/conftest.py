@@ -1,11 +1,13 @@
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import git
 import pytest
 import requests
 
 from hallmark import ParaFrame, Repo
 from hallmark.repo.dothm import Dothm
+from hallmark.repo.state import State
 from hallmark.remote.download import _select_remote_config, execute_download_plan
 from hallmark.remote.plan import DownloadItem, DownloadPlan
 from http_server import DatasetHTTPServer
@@ -59,6 +61,30 @@ def configure_commit_identity(monkeypatch):
         return dothm
 
     monkeypatch.setattr(Dothm, "init", init_with_identity)
+
+
+def init_as_older_hm(path):
+    """
+    Return a repository as ``hm init`` made it before v0.3.0: the first commit
+    holds only ``README.md``, and the empty catalogue is staged, not committed.
+    Args:
+        path: Worktree folder of the new repository.
+    """
+    dothm_path = Path(path) / ".hm"
+    first = git.Repo.init(dothm_path, initial_branch="main")
+    (dothm_path / "README.md").write_text("# Local `.hm` Repository\n",
+                                          encoding="utf-8")
+    first.index.add(["README.md"])
+    first.index.commit("Initial commit: local `.hm` repository")
+    first.close()
+    # the branch exists, so this adds nothing but the identity of the tests
+    dothm = Dothm.init(dothm_path)
+    (dothm.path / "config.yml").write_text(Dothm.config_template(),
+                                           encoding="utf-8")
+    dothm.write_yaml({}, "meta")
+    dothm.write_tsv(State().data, "data")
+    dothm.index.add(["config.yml", "meta.yml", "data.tsv"])
+    return Repo(path)
 
 
 Standard_files = [

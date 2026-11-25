@@ -13,7 +13,10 @@ from hallmark.transport import OperationContext
 
 FMT = "a{a}_i{i}.h5"
 NEW_FMT = "b{b}_i{i}.h5"
-INITIAL_STATE = ["config.yml", "data.tsv", "meta.yml"]
+STATE_FILES = ["config.yml", "data.tsv", "meta.yml"]
+# a pattern writes the config and the table's columns; meta.yml stays as
+# hm init committed it
+PATTERN_STATE = ["config.yml", "data.tsv"]
 
 
 @pytest.fixture
@@ -98,7 +101,7 @@ def test_pattern_sets_saved_format_and_recursively_adds_matching_files(local_rep
     saved = _assert_catalog(repo, paths)
     assert dict(zip(saved.state.data["path"], saved.state.data["sha1"])) == {
         path: Repo.checksum(repo.worktree / path) for path in paths}
-    _assert_status(repo, state=INITIAL_STATE, added=paths,
+    _assert_status(repo, state=PATTERN_STATE, added=paths,
                    untracked=["notes.txt", "results/readme.txt"])
     _invoke("commit", "-m", "First dataset")
     _assert_status(repo, untracked=["notes.txt", "results/readme.txt"])
@@ -170,7 +173,7 @@ def test_explicit_add_uses_saved_regex_encoding(local_repo):
 
     saved = _assert_catalog(repo, ["am0.5_i30.h5"], fmt)
     assert saved.state.data["aspin"].tolist() == ["-0.5"]
-    _assert_status(repo, state=INITIAL_STATE, added=["am0.5_i30.h5"],
+    _assert_status(repo, state=PATTERN_STATE, added=["am0.5_i30.h5"],
                    untracked=["a0_i60.h5"])
 
 
@@ -287,7 +290,7 @@ def test_paths_require_saved_pattern(local_repo, inputs):
     assert output == ('Error: No file pattern set. Run hm add "PATTERN" or '
                       'hm set-config --fmt "PATTERN" first.\n')
     assert Repo(repo.worktree).state.config["data"][0].get("fmt") is None
-    _assert_status(repo, state=INITIAL_STATE, untracked=files)
+    _assert_status(repo, untracked=files)
 
 
 def test_set_config_enables_explicit_add_without_scanning(local_repo):
@@ -295,12 +298,12 @@ def test_set_config_enables_explicit_add_without_scanning(local_repo):
     _write(repo.worktree, "a0_i30.h5", "a0_i60.h5")
 
     _invoke("set-config", "--fmt", FMT)
-    _assert_status(repo, state=INITIAL_STATE,
+    _assert_status(repo, state=PATTERN_STATE,
                    untracked=["a0_i30.h5", "a0_i60.h5"])
     _invoke("add", "a0_i30.h5")
 
     _assert_catalog(repo, ["a0_i30.h5"])
-    _assert_status(repo, state=INITIAL_STATE, added=["a0_i30.h5"],
+    _assert_status(repo, state=PATTERN_STATE, added=["a0_i30.h5"],
                    untracked=["a0_i60.h5"])
 
 
@@ -328,7 +331,7 @@ def test_pattern_change_is_blocked_by_incompatible_catalog(
     pd.testing.assert_frame_equal(saved.state.data, before.state.data)
     assert saved.state.config == before.state.config
     assert _invoke("status") == status_before
-    _assert_status(repo, state=[] if committed else INITIAL_STATE,
+    _assert_status(repo, state=[] if committed else PATTERN_STATE,
                    added=[] if committed else paths, untracked=["b0_i90.h5"])
 
 
@@ -466,7 +469,7 @@ def test_repository_discovery_selects_nearest_repository(local_repo, monkeypatch
     _invoke("add", ".")
 
     _assert_catalog(inner, ["b0_i30.h5"], NEW_FMT)
-    _assert_status(inner, state=INITIAL_STATE, added=["b0_i30.h5"])
+    _assert_status(inner, state=PATTERN_STATE, added=["b0_i30.h5"])
     _assert_catalog(outer, ["a0_i0.h5", "a0_i30.h5", "a0_i60.h5"])
 
 
@@ -497,7 +500,7 @@ def test_nested_remote_add_keeps_url_workflow_and_download_discovery(
     assert saved.state.data["path"].tolist() == ["M87_001.txt"]
     # Status covers every catalogued file, including notes.txt's file: entry.
     assert saved.status()["staged"] == {
-        "state": INITIAL_STATE, "added": ["M87_001.txt", "notes.txt"],
+        "state": PATTERN_STATE, "added": ["M87_001.txt", "notes.txt"],
         "modified": [], "deleted": [],
     }
     assert saved.status()["worktree"] == {"modified": [], "deleted": []}
@@ -567,7 +570,7 @@ def test_pattern_change_is_case_sensitive_and_atomic(local_repo, command):
     _seed(repo, paths, old_fmt)
     before = Repo(repo.worktree)
     metadata = {name: (repo.dothm.path / name).read_bytes()
-                for name in INITIAL_STATE}
+                for name in STATE_FILES}
     fmt = "A{a}.h5"
 
     if command == "add":
@@ -583,7 +586,7 @@ def test_pattern_change_is_case_sensitive_and_atomic(local_repo, command):
     pd.testing.assert_frame_equal(saved.state.data, before.state.data)
     assert saved.state.config == before.state.config
     assert metadata == {name: (repo.dothm.path / name).read_bytes()
-                        for name in INITIAL_STATE}
+                        for name in STATE_FILES}
     _assert_status(repo)
 
 
@@ -667,7 +670,7 @@ def test_equal_contents_at_different_paths_stay_independent(local_repo):
     _assert_catalog(repo, [paths[0]])
     _assert_status(
         repo,
-        state=INITIAL_STATE,
+        state=PATTERN_STATE,
         added=[paths[0]],
         untracked=[paths[1]],
     )
@@ -676,7 +679,7 @@ def test_equal_contents_at_different_paths_stay_independent(local_repo):
     saved = _assert_catalog(repo, paths)
     versions = saved.state.data.set_index("path")["sha1"].to_dict()
     assert versions[paths[0]] == versions[paths[1]]
-    _assert_status(repo, state=INITIAL_STATE, added=paths)
+    _assert_status(repo, state=PATTERN_STATE, added=paths)
     _invoke("commit", "-m", "Track both equal-content paths")
     _assert_status(repo)
 
@@ -724,7 +727,7 @@ def test_dot_after_pattern_with_a_field_name_prefix_keeps_the_state(local_repo):
 
     assert added["path"].tolist() == paths
     pd.testing.assert_frame_equal(Repo(repo.worktree).state.data, before)
-    _assert_status(repo, state=INITIAL_STATE, added=paths)
+    _assert_status(repo, state=PATTERN_STATE, added=paths)
 
 
 def test_pattern_skips_files_whose_values_do_not_fit_its_types(local_repo):
@@ -738,5 +741,5 @@ def test_pattern_skips_files_whose_values_do_not_fit_its_types(local_repo):
     assert added["path"].tolist() == ["a_1.txt", "s1/a_2.txt"]
     assert added.attrs["unmatched"] == ["a_x.txt", "s1/a_y.txt"]
     pd.testing.assert_frame_equal(Repo(repo.worktree).state.data, before)
-    _assert_status(repo, state=INITIAL_STATE, added=["a_1.txt", "s1/a_2.txt"],
+    _assert_status(repo, state=PATTERN_STATE, added=["a_1.txt", "s1/a_2.txt"],
                    untracked=["a_x.txt", "s1/a_y.txt"])
