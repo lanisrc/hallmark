@@ -96,6 +96,8 @@ def _update_remote_config(
         if (remote_name is not None and remote_url is not None
                 and remote_name != (selected.get("name") or "origin")
                 and selected.get("url") not in (None, remote_url)):
+            # two remotes both need a name; an unnamed only remote is "origin"
+            selected.setdefault("name", "origin")
             selected = {"name": remote_name}
             remotes.append(selected)
     # if there is more than one remote, select the one matching the provided name

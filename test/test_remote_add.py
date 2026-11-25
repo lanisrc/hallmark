@@ -1100,6 +1100,18 @@ def test_renaming_a_remote_keeps_its_sources(tmp_path, remote_listing):
         "origin", "origin-sub"]
 
 
+def test_a_second_remote_names_the_unnamed_first_one_origin(tmp_path):
+    # set-config --remote-url alone saves a remote without a name
+    repo = Repo.init(tmp_path / "data")
+    repo.set_config(remote_url=ROOT)
+    assert Repo(repo.worktree).state.config["remote"] == {"url": ROOT}
+
+    repo.set_config(remote_name="mirror", remote_url="ssh://mirror.test/data/")
+    assert Repo(repo.worktree).state.config["remote"] == [
+        {"name": "origin", "url": ROOT},
+        {"name": "mirror", "url": "ssh://mirror.test/data/"}]
+
+
 def test_a_new_name_with_a_new_url_adds_a_remote_beside_the_only_one(
         tmp_path, remote_listing):
     """
