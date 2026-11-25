@@ -206,10 +206,12 @@ class DownloadPlan:
 
     def summary(self) -> str:
         """
-        Describe the planned transfer, including unavailable estimates.
+        Describe the planned transfer with the estimates it has.
 
         Returns:
-            str: File count, size and duration estimates, source, and destination.
+            str: File count, size, source, and destination. The size reads
+            "size unknown" when no file has a recorded size. A duration follows
+            it only when the plan has a rate and every size.
             A plan using several remotes lists each with its file count. Further
             lines count files placed from ``.hm/objects`` and stale files to be
             replaced, and name files already downloaded. A plan that only
@@ -218,10 +220,12 @@ class DownloadPlan:
             fragments are omitted.
         """
         size = f"{self.known_bytes:,} bytes"
-        if self.unknown_size_count:
+        if self.items and self.unknown_size_count == len(self.items):
+            size = "size unknown"
+        elif self.unknown_size_count:
             size += f" known; {self.unknown_size_count} file(s) with unknown size"
-        duration = ("unknown" if self.estimated_seconds is None
-                    else f"about {self.estimated_seconds:.1f} seconds")
+        if self.estimated_seconds is not None:
+            size += f"; estimated duration: about {self.estimated_seconds:.1f} seconds"
         source = "Source: <none>"
         if self.remote_url:
             source = f"Source: {_display_url(self.remote_url)}"
@@ -235,8 +239,7 @@ class DownloadPlan:
                 f"\n  {name}: {_display_url(remote['url'])} "
                 f"({counts.get(name, 0)} file(s))"
                 for name, remote in self.remotes.items())
-        head = (f"{self.file_count} file(s); {size}; estimated duration: {duration}"
-                f"\n{source}")
+        head = f"{self.file_count} file(s); {size}\n{source}"
         skipped = ""
         if self.stored_items and not self.items:
             # No server is contacted, so there is no size, duration or source.

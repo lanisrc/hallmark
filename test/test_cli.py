@@ -1021,7 +1021,7 @@ def test_download_cli_dry_run_limits_preview(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "23 file(s)" in result.output
     assert "8 bytes known; 22 file(s) with unknown size" in result.output
-    assert "estimated duration: unknown" in result.output
+    assert "estimated duration" not in result.output
     assert "Source: https://example.test/data/" in result.output
     assert f"Destination: {plan.output_path}" in result.output
     assert "file-000.dat" in result.output

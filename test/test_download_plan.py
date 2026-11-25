@@ -51,7 +51,7 @@ def test_plan_reads_path_catalog_offline_and_preserves_unknown_sizes(
     assert plan.total_bytes is None
     assert plan.estimated_seconds is None
     assert "1 file(s) with unknown size" in plan.summary()
-    assert "estimated duration: unknown" in plan.summary()
+    assert "estimated duration" not in plan.summary()
     assert plan.items[0].mtime == "2026-09-18"
     assert plan.items[2].size_bytes == 0
 
@@ -105,6 +105,23 @@ def test_plan_is_immutable_and_copies_input_sequences(tmp_path):
         plan.remote_url = "https://different.test/"
     with pytest.raises(FrozenInstanceError):
         plan.items[0].size_bytes = 4
+
+
+@pytest.mark.parametrize("sizes, rate, expected", [
+    ((None, None), None, "2 file(s); size unknown"),
+    ((None, None), 3, "2 file(s); size unknown"),
+    ((6, None), 3, "2 file(s); 6 bytes known; 1 file(s) with unknown size"),
+    ((6, 0), None, "2 file(s); 6 bytes"),
+    ((6, 0), 3, "2 file(s); 6 bytes; estimated duration: about 2.0 seconds"),
+    ((), None, "0 file(s); 0 bytes"),
+])
+def test_plan_summary_gives_only_the_estimates_it_has(
+        tmp_path, sizes, rate, expected):
+    plan = DownloadPlan(
+        tuple(DownloadItem(Path(f"{index}.bin"), size_bytes=size)
+              for index, size in enumerate(sizes)),
+        "https://source.test/", tmp_path, estimated_bytes_per_second=rate)
+    assert plan.summary().splitlines()[0] == expected
 
 
 def test_plan_summary_of_stored_files_alone_names_no_transfer(tmp_path):
