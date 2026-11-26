@@ -745,10 +745,11 @@ def add_remote(repo, value, *, fmt=None, filter=None, auth=None, backend=None,
         has and that were removed, ``attrs["kept_missing"]`` those that were
         kept, ``attrs["changed"]`` downloaded paths whose file it reports
         changed, ``attrs["unverified"]`` paths with neither a published
-        checksum nor a known SHA-1, so that their download cannot be
-        verified, ``attrs["skipped"]`` the :class:`PathClash` of each path
-        left out, and ``attrs["case_clashes"]`` groups of catalogue paths
-        that differ only in letter case.
+        checksum nor a known SHA-1, so that the catalogue has nothing to
+        check their download against, ``attrs["skipped"]`` the
+        :class:`PathClash` of each path left out, and
+        ``attrs["case_clashes"]`` groups of catalogue paths that differ only
+        in letter case.
 
     Raises:
         ValueError: If an option, the URL, a filter or a format is invalid,

@@ -996,8 +996,8 @@ def test_add_counts_the_files_without_a_checksum(tmp_path, monkeypatch, remote_l
     monkeypatch.chdir(repo.worktree)
     output = CliRunner().invoke(hallmark, ["add", ROOT, "--filter", "*.fits"])
     assert output.exit_code == 0, output.output
-    assert ("1 of 3 file(s) have no checksum; their first download cannot be "
-            "verified\n") in output.output
+    assert ("1 of 3 file(s) have no checksum in the catalog; their first "
+            "download is not checked against one\n") in output.output
     # nothing is said when every file has one
     pages["SHA256SUMS"] = "".join(
         f"{digit * 64}  {name}\n" for digit, name in zip("abc", names))
