@@ -576,19 +576,24 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
 
     if pf.empty:
         click.echo("No files matched the format string.")
-    else:
-        # a matched file that is as HEAD has it is not a change
-        committed = file_versions_by_path(load_head_state(repo))
-        staged = file_versions_by_path(repo.state)
-        changed = [path for path in pf.path
-                   if committed.get(path) != staged.get(path)]
-        if changed:
-            click.echo("Changes to be committed")
-            for path in changed:
-                click.echo(path)
-        if len(changed) < len(pf):
-            click.echo(f"{len(pf) - len(changed)} matched file(s) unchanged "
-                       "since the last commit")
+    # a matched file that is as HEAD has it is not a change; a HEAD file the
+    # catalog no longer holds is, unless it is listed below as pruned
+    committed = file_versions_by_path(load_head_state(repo))
+    staged = file_versions_by_path(repo.state)
+    matched = [] if pf.empty else list(pf.path)
+    changed = [path for path in matched
+               if committed.get(path) != staged.get(path)]
+    deleted = sorted(set(committed) - set(staged)
+                     - set(pf.attrs.get("removed", [])))
+    if changed or deleted:
+        click.echo("Changes to be committed")
+        for path in changed:
+            click.echo(path)
+        for path in deleted:
+            click.echo(f"deleted: {path}")
+    if len(changed) < len(matched):
+        click.echo(f"{len(matched) - len(changed)} matched file(s) unchanged "
+                   "since the last commit")
     case_clashes = pf.attrs.get("case_clashes", [])
     if case_clashes:
         click.echo("Warning: these paths differ only in letter case, so they "

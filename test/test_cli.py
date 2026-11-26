@@ -1457,6 +1457,20 @@ def test_cli_add_lists_only_files_that_differ_from_the_last_commit(
     assert runner.invoke(hallmark, ["add", "."]).output == expected
     assert runner.invoke(hallmark, ["add", "a.txt", "c.txt"]).output == (
         f"Changes to be committed\nc.txt\n1 {unchanged}")
+    assert runner.invoke(hallmark, ["commit", "-m", "Second"]).exit_code == 0
+
+    # a file gone from the folder leaves the catalog, which is a change too
+    Path("b.txt").unlink()
+    assert runner.invoke(hallmark, ["add", "."]).output == (
+        f"Changes to be committed\ndeleted: b.txt\n2 {unchanged}")
+    # with every file gone nothing matches, and the deletions are still named
+    Path("a.txt").unlink()
+    Path("c.txt").unlink()
+    assert runner.invoke(hallmark, ["add", "."]).output == (
+        "No files matched the format string.\nChanges to be committed\n"
+        "deleted: a.txt\ndeleted: b.txt\ndeleted: c.txt\n")
+    assert runner.invoke(hallmark, ["commit", "-m", "Gone"]).exit_code == 0
+    assert Repo(repo.worktree).state.data.empty
 
 
 def test_cli_add_lists_ten_unmatched_files(tmp_path, monkeypatch):
