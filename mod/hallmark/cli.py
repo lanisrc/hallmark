@@ -720,7 +720,7 @@ def detect(ctx, remote, filters, add_fmts):
                    + "".join(f' --filter "{pattern}"' for pattern in filters))
 
 
-@hallmark.command(short_help="Unstage paths without changing files.")
+@hallmark.command(short_help="Unstage paths without changing your files.")
 @click.option("--staged", is_flag=True)
 @click.argument("paths", nargs=-1)
 @_pass_repo
@@ -751,8 +751,13 @@ def restore(repo, staged, paths):
 
 @hallmark.command("set-config", short_help="Update hallmark branch config.")
 @click.option("--fmt")
-@click.option("--remote-name")
-@click.option("--remote-url")
+@click.option("--remote-name",
+              help="Rename the only data remote, or select one of several. A new "
+                   "name with a new --remote-url adds a remote.")
+@click.option("--remote-url",
+              help="New URL for the selected remote, or the URL of the one added. "
+                   "A backend hm chose for the old URL becomes its choice for "
+                   "the new one.")
 @click.option("--remote-auth",
               help="Local auth profile name (HTTP, S3 or SSH). An empty string "
                    "removes the reference.")
@@ -910,7 +915,9 @@ def checkout(repo, target_branch):
     tracked path. A remote catalog's checkout replaces downloads that now
     hold another version with TARGET's, where .hm/objects has it. A version
     never downloaded here is not fetched: its file is reported as stale,
-    and `hm download` replaces it.
+    and `hm download` replaces it. Where downloads are copies rather than
+    links, as on Windows, a copy of the same size is not checked; `hm
+    download` checks it and puts TARGET's version back.
     """
     # use the _translate_cli_errors context manager to handle specific exceptions
     with _translate_cli_errors(*_REPO_READ_ERRORS):

@@ -33,8 +33,8 @@ def validate_source_name(name, label="Source") -> str:
     """
     Return a source name made of letters, digits, ``_`` and ``-``.
 
-    ``label`` names what is checked in the error; a new remote's name follows
-    the same rule.
+    ``label`` names what is checked in the error; the name of a new remote
+    that ``hm add --remote`` makes follows the same rule.
     """
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise ValueError(

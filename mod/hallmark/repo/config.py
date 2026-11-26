@@ -63,7 +63,9 @@ def _update_remote_config(
         remote_auth (str, optional): Local SSH profile name. An empty string
             removes the reference; None leaves it unchanged.
         remote_backend (str, optional): Registered backend name. An empty string
-            restores automatic selection; None leaves it unchanged.
+            restores automatic selection; None leaves it unchanged, except that
+            a new ``remote_url`` replaces a backend that was the automatic
+            choice for the old URL with the one for the new URL.
         remote_backend_options (mapping, optional): Replace backend options.
             An empty mapping clears options; None leaves them unchanged.
 
@@ -460,7 +462,9 @@ def set_config(
         remote_auth (str, optional): Local authentication profile name. An
             empty string removes the reference; None leaves it unchanged.
         remote_backend (str, optional): Registered backend name. An empty string
-            restores automatic selection; None leaves it unchanged.
+            restores automatic selection; None leaves it unchanged, except that
+            a new ``remote_url`` replaces a backend that was the automatic
+            choice for the old URL with the one for the new URL.
         remote_backend_options (mapping, optional): Replace backend options.
             An empty mapping clears options; None leaves them unchanged.
         encoding_updates (dict, optional): Encoding values to merge into

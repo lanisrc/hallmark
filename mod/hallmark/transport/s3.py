@@ -280,9 +280,11 @@ class S3Backend(DataBackend):
         """
         Stream one object to the destination, checking for cancellation.
 
-        botocore compares the bytes with the checksum S3 stores for the
-        object; CRC32C and CRC64NVME need the ``awscrt`` package, which the
-        ``s3`` extra installs.
+        botocore compares the bytes with the full-object checksum S3 stores
+        for the object, when it has one; an object without a checksum, or
+        with a checksum of its parts, is not checked this way. CRC32C and
+        CRC64NVME need the ``awscrt`` package, which the ``s3`` extra
+        installs.
 
         Raises:
             DownloadError: If the request fails or the bytes do not match.

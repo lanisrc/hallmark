@@ -685,7 +685,11 @@ class Repo:
             remote_url (str, optional): URL of the data remote.
             remote_auth (str, optional): Local authentication profile name. An
                 empty string removes the reference; None leaves it unchanged.
-            remote_backend (str, optional): Registered data backend name.
+            remote_backend (str, optional): Registered data backend name. An
+                empty string restores automatic selection; None leaves it
+                unchanged, except that a new ``remote_url`` replaces a backend
+                that was the automatic choice for the old URL with the one for
+                the new URL.
             remote_backend_options (dict, optional): Backend-specific configuration.
             encoding_updates (dict[str, str], optional): Updates to encoding rules.
                 Only the field ``aspin`` takes a rule.
@@ -1284,7 +1288,9 @@ class Repo:
         with its row's version where .hm/objects has it, and lists those paths
         in ``checkout_placed``. A version never downloaded here is not
         fetched: its file stays, listed in ``status()["stale"]`` until
-        ``download`` replaces it.
+        ``download`` replaces it. Where downloads are copies rather than links,
+        as on Windows, a copy of the same size as its row is not checked;
+        ``download`` hashes it and puts the row's version back.
 
         Args:
             target_branch (string): Branch to switch to.

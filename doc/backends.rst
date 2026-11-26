@@ -29,8 +29,10 @@ implementations:
   (``true`` for public buckets), ``page_size`` (objects per listing request, at
   most 1000) and ``etag_md5`` (``auto`` treats single-part ETags as MD5
   checksums; leave it unset for buckets that encrypt objects with KMS or
-  customer keys, whose ETags are not checksums). Each download is compared
-  with the checksum S3 stores for the object, which needs boto3 1.36 or later
+  customer keys, whose ETags are not checksums). A download is compared with
+  the full-object checksum S3 stores for the object, when it has one; an
+  object stored without a checksum, or uploaded in parts with a checksum of
+  its parts, is not checked this way. The check needs boto3 1.36 or later
   and, for CRC32C and CRC64NVME, the ``awscrt`` package; the ``s3`` extra
   installs both.
 
@@ -82,7 +84,10 @@ Update an existing remote in Python with
 ``repo.set_config(remote_backend="survey", remote_backend_options=options)``.
 Passing ``remote_backend=""`` returns to URL-based selection; passing
 ``remote_backend_options={}`` clears the options. ``None`` leaves the respective
-setting unchanged. Configurations without backend fields remain valid.
+setting unchanged, with one exception: a new ``remote_url`` replaces a stored
+backend that was the automatic choice for the old URL with the automatic choice
+for the new one, while a backend chosen by hand is kept.
+Configurations without backend fields remain valid.
 
 ``repo.plan_download()`` reads the local catalog without opening a connection.
 The plan captures its selected backend name and deeply immutable options, in

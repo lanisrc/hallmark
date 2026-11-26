@@ -3,8 +3,9 @@ Create branches, check them out, and add worktrees for them.
 
 ``Repo.create_branch``, ``Repo.checkout`` and ``Repo.add_worktree`` call
 these functions. A local catalogue restores the target's files from the
-object store; a remote catalogue switches only ``.hm`` and leaves dataset
-files alone.
+object store. A remote catalogue switches ``.hm`` and puts back the downloads
+whose target version ``.hm/objects`` holds; it transfers nothing, and leaves
+the other downloads for ``hm download``.
 """
 
 import json
@@ -127,10 +128,10 @@ def _refuse_unstaged_state_changes(repo, target=None):
     Used by checkout.
     Refuse to switch while .hm files are changed on disk and not staged.
 
-    Unstaging keeps .hm files changed on disk, as git keeps the working copy,
-    so the message names the git command that discards them. With ``target``,
-    only the files that differ in that revision count: the ones git would
-    refuse to overwrite.
+    Unstaging keeps config.yml and meta.yml changed on disk, as git keeps the
+    working copy, so the message names the git command that discards them; the
+    TSVs are written again from the index. With ``target``, only the files
+    that differ in that revision count: the ones git would refuse to overwrite.
     """
     unstaged = {diff.a_path or diff.b_path for diff in repo.dothm.index.diff(None)}
     if target is not None:
