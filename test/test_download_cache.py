@@ -651,6 +651,10 @@ def test_a_checkout_places_the_versions_in_the_store(
 
 
 def test_a_checkout_keeps_a_download_edited_in_place(repo, server, monkeypatch):
+    from click.testing import CliRunner
+
+    from hallmark.cli import hallmark
+
     two_versions_on_two_branches(repo, server, monkeypatch, b"bravo, revised")
     path = repo.worktree / "b.fits"
     # A download is a link to its object, so the edit changes both.
@@ -660,6 +664,11 @@ def test_a_checkout_keeps_a_download_edited_in_place(repo, server, monkeypatch):
     assert repo.checkout_placed == []
     assert path.read_bytes() == b"my own edit"
     assert repo.status()["stale"] == ["b.fits"]
+    monkeypatch.chdir(repo.worktree)
+    result = CliRunner().invoke(hallmark, ["status"])
+    assert result.exit_code == 0, result.output
+    assert ("\nStale downloads (run hm download; 1 in .hm/objects):\n"
+            "  b.fits\n") in result.output
 
 
 def test_a_checkout_keeps_a_file_held_under_another_letter_case(repo, server,
