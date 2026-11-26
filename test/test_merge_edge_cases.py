@@ -186,3 +186,14 @@ def test_checkout_after_unstaging_preserves_unstaged_metadata(tmp_path):
     assert metadata_before == {
         name: (repo.dothm.path / name).read_bytes()
         for name in metadata_before}
+
+
+@pytest.mark.parametrize("branch", ["data.tsv", "config.yml", "README.md"])
+def test_checkout_of_a_branch_named_like_a_file_in_hm(tmp_path, branch):
+    repo = _committed_repo(tmp_path)
+    repo.create_branch(branch)
+
+    assert repo.checkout(branch)
+    assert repo.branches()["current"] == branch
+    assert repo.checkout("main")
+    assert repo.branches()["current"] == "main"

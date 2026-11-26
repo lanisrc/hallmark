@@ -135,7 +135,7 @@ def _refuse_unstaged_state_changes(repo, target=None):
     unstaged = {diff.a_path or diff.b_path for diff in repo.dothm.index.diff(None)}
     if target is not None:
         unstaged &= set(
-            repo.dothm.git.diff("--name-only", "HEAD", target).splitlines())
+            repo.dothm.git.diff("--name-only", "HEAD", target, "--").splitlines())
     unstaged = sorted(unstaged)
     if unstaged:
         raise CheckoutError(
