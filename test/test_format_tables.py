@@ -111,8 +111,8 @@ def test_a_new_published_sha1_marks_a_file_entry_changed(tmp_path, server,
     files["example.test"]["README.md"] = b"READ ME"
     result = repo.add(ROOT)
     assert repo.state.config["data"][0]["sha1"] == sha1(b"READ ME")
-    if downloaded:
-        assert result.attrs["changed"] == ["README.md"]
+    # Only a downloaded copy is reported: without one there is none to replace.
+    assert result.attrs["changed"] == (["README.md"] if downloaded else [])
     # An unchanged entry keeps its SHA-1 and is not reported.
     assert repo.add(ROOT).attrs["changed"] == []
     assert repo.state.config["data"][0]["sha1"] == sha1(b"READ ME")

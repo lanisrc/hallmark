@@ -406,8 +406,9 @@ def _carry_sha1(rows, previous, worktree):
         worktree (Path, optional): Worktree, to tell downloaded files.
 
     Returns:
-        list[str]: Downloaded paths the server reports changed: their row had
-        a SHA-1 or a file exists at them in the worktree.
+        list[str]: Downloaded paths the server reports changed: their TSV row
+        had a SHA-1 or a file exists at them in the worktree. A ``file:``
+        entry's SHA-1 may be the published one, so only its file counts.
     """
     old = {row["path"]: row for row in previous}
     changed = []
@@ -421,7 +422,8 @@ def _carry_sha1(rows, previous, worktree):
                 and not _published_sha1_differs(before, row)):
             if cell_text(before.get("sha1")):
                 row["sha1"] = cell_text(before["sha1"])
-        elif cell_text(before.get("sha1")) or _exists_in(worktree, row["path"]):
+        elif ((cell_text(before.get("sha1")) and SECTION not in before)
+              or _exists_in(worktree, row["path"])):
             changed.append(row["path"])
     return sorted(changed)
 
