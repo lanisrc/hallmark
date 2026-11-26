@@ -1,6 +1,7 @@
 """Opt-in checksums computed by the server for files without published ones."""
 
 import hashlib
+import shlex
 
 import pytest
 
@@ -100,7 +101,15 @@ def test_a_file_the_server_cannot_hash_is_named(tmp_path, monkeypatch):
         monkeypatch.setattr(transport, "_start_process", run_here)
         assert transport.server_checksums(["a.h5", "b.h5"], "sha256") == {
             "a.h5": A, "b.h5": B}
-        # sha256sum fails on the files it cannot open, and xargs exits 123
+        # sha256sum fails on the files it cannot open, and GNU xargs exits
+        # 123 with the digests of the others. BSD xargs exits 1, so a script
+        # plays that server.
+        command.append(
+            "cat >/dev/null; printf '%s  %s\\n' "
+            + " ".join(shlex.quote(word) for word in (
+                A, f"{root}/a.h5", B, f"{root}/b.h5"))
+            + "; echo 'sha256sum: gone 1.h5: No such file or directory' >&2"
+            + "; exit 123")
         with pytest.raises(DownloadError) as error:
             transport.server_checksums(
                 ["a.h5", "gone 1.h5", "gone 2.h5", "gone 3.h5", "b.h5",
@@ -111,7 +120,7 @@ def test_a_file_the_server_cannot_hash_is_named(tmp_path, monkeypatch):
             "gone 2.h5, gone 3.h5 and 1 more; check that the account can "
             "read them")
         # a server without the tool is still a capability error
-        command.append("xargs -0 no-such-sum --")
+        command[:] = ["xargs -0 no-such-sum --"]
         with pytest.raises(CapabilityError, match="SFTP-only"):
             transport.server_checksums(["a.h5"], "sha256")
 
