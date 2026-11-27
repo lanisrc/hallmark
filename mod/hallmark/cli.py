@@ -781,10 +781,10 @@ def set_config(repo, fmt, remote_name, remote_url, remote_auth, remote_backend,
     encoding_updates = {}
     for item in encodings:
         if "=" not in item:
-            raise ClickException('encoding values must use FIELD=REGEX')
+            raise ClickException('encoding values must use aspin=REGEX')
         field, regex = item.split("=", 1)
         if not field.strip():
-            raise ClickException('encoding values must use FIELD=REGEX')
+            raise ClickException('encoding values must use aspin=REGEX')
         encoding_updates[field.strip()] = regex
 
     # use the _translate_cli_errors context manager to handle specific exceptions

@@ -210,7 +210,7 @@ def test_simulation_library(world):
     run(world, "init", "sims", cwd=work(world))
     identify(world, sims)
     refused(world, sims, "set-config", "--encoding", "aspin",
-            phrase="FIELD=REGEX")
+            phrase="aspin=REGEX")
     refused(world, sims, "set-config", "--encoding", "inc=([0-9]+)",
             phrase="only for a field named aspin")
     run(world, "set-config", "--fmt", "a{aspin}_i{inc}.h5",

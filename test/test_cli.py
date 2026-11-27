@@ -364,8 +364,8 @@ def test_cli_set_config_rejects_malformed_encoding():
 
             assert result.exit_code != 0, f"Expected non-zero exit code for malformed \
                 encoding, got {result.exit_code}"
-            assert "FIELD=REGEX" in result.output, \
-                f"Expected FIELD=REGEX error message, got: {result.output}"
+            assert "aspin=REGEX" in result.output, \
+                f"Expected aspin=REGEX error message, got: {result.output}"
 
 
 def test_cli_log():
