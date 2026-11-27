@@ -314,7 +314,8 @@ def init(path):
     """Initialize an empty hallmark repository at PATH.
 
     PATH defaults to the current directory. Existing files are kept, and a
-    folder that already has a .hm repository is refused.
+    folder that already has a .hm repository is refused. The empty catalog
+    is the first commit, so nothing is staged afterwards.
     """
     with _translate_cli_errors(
         GitError, ValueError, OSError,
@@ -973,7 +974,8 @@ def download(repo, files, tsv_names, download_all, filters, fmt, remote_name,
 
     Each file comes from the remote of the source that cataloged it.
     Preview the selection with --dry-run. Every nonempty download displays
-    its plan and asks for confirmation before transferring files.
+    its plan and asks for confirmation before transferring files, or before
+    placing them from .hm/objects when nothing needs a transfer.
     """
     if download_all and (files or tsv_names):
         raise ClickException("--all cannot be combined with file paths or --tsv")
