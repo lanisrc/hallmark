@@ -35,7 +35,7 @@ authors = [
 
 [project.optional-dependencies]
 keyring = ["keyring"]
-s3 = ["boto3>=1.28"]
+s3 = ["boto3[crt]>=1.36"]
 
 [project.scripts]
 hallmark = "hallmark.cli:hallmark"
@@ -47,7 +47,7 @@ Repository = "https://github.com/lanisrc/hallmark"
 Issues = "https://github.com/lanisrc/hallmark/issues"
 
 [dependency-groups]
-s3-test = ["boto3>=1.28", "moto[s3]>=5"]
+s3-test = ["boto3[crt]>=1.36", "moto[s3]>=5"]
 dev = ["pytest", "pytest-cov", "pytest-timeout"]
 doc = ["sphinx"]
 lint = ["ruff"]

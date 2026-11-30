@@ -8,6 +8,7 @@ from hallmark import Repo
 from hallmark.cli import hallmark
 from hallmark.error import CloneError, DestinationExistsError
 from hallmark.transport.base import DownloadError
+from conftest import init_as_older_hm
 from mock_server import MockServer
 
 
@@ -236,11 +237,15 @@ def test_clone_rejects_local_files(tmp_path, cli, download):
 
 @pytest.mark.parametrize('cli', [False, True])
 @pytest.mark.parametrize('download', [False, True])
-@pytest.mark.parametrize('committed', [False, True])
-def test_clone_empty_repository(tmp_path, cli, download, committed):
-    source = Repo.init(tmp_path / 'source')
-    if committed:
-        source.commit('Empty catalog')
+@pytest.mark.parametrize('source_kind', ['new', 'older', 'older-committed'])
+def test_clone_empty_repository(tmp_path, cli, download, source_kind):
+    # before v0.3.0 hm init committed only README.md and staged the catalogue
+    if source_kind == 'new':
+        source = Repo.init(tmp_path / 'source')
+    else:
+        source = init_as_older_hm(tmp_path / 'source')
+        if source_kind == 'older-committed':
+            assert source.commit('Empty catalog') is True
     target = tmp_path / 'copy'
     if cli:
         args = ['clone', str(source.dothm.path), str(target)]
@@ -255,6 +260,9 @@ def test_clone_empty_repository(tmp_path, cli, download, committed):
     assert repo.state.data.empty
     assert repo.dothm.head.commit.hexsha == source.dothm.head.commit.hexsha
     assert sorted(path.name for path in target.iterdir()) == ['.hm']
+    # only a README-only source leaves the clone its catalogue to commit
+    assert repo.status()['staged']['state'] == (
+        ['config.yml', 'data.tsv', 'meta.yml'] if source_kind == 'older' else [])
 
 
 def test_clone_copy_failure_removes_destination(clone_source, tmp_path, monkeypatch):

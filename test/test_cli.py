@@ -365,8 +365,8 @@ def test_cli_set_config_rejects_malformed_encoding():
 
             assert result.exit_code != 0, f"Expected non-zero exit code for malformed \
                 encoding, got {result.exit_code}"
-            assert "FIELD=REGEX" in result.output, \
-                f"Expected FIELD=REGEX error message, got: {result.output}"
+            assert "aspin=REGEX" in result.output, \
+                f"Expected aspin=REGEX error message, got: {result.output}"
 
 
 def test_cli_log():
@@ -1178,7 +1178,7 @@ def test_download_cli_dry_run_limits_preview(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "23 file(s)" in result.output
     assert "8 bytes known; 22 file(s) with unknown size" in result.output
-    assert "estimated duration: unknown" in result.output
+    assert "estimated duration" not in result.output
     assert "Source: https://example.test/data/" in result.output
     assert f"Destination: {plan.output_path}" in result.output
     assert "file-000.dat" in result.output
@@ -1277,7 +1277,8 @@ def test_download_cli_requires_affirmative_approval(
     result = CliRunner().invoke(hallmark, args, input=answer)
     assert f"{count} file(s)" in result.output
     assert "Download these files? [y/N]" in result.output
-    if answer == "":
+    # Click 8.1 reads exhausted input as an empty line, which declines.
+    if answer == "" and _CLICK_RUNNER_SIGNALS_EOF:
         assert result.exit_code == 1
         assert "Aborted!" in result.output
     else:
@@ -1590,6 +1591,43 @@ def test_cli_add_pattern_then_dot_changes_nothing(
     assert status == "On branch main\n\n" + (
         f"Untracked files:\n{skipped}" if untracked
         else "nothing to commit, working tree clean\n")
+
+
+def test_cli_add_lists_only_files_that_differ_from_the_last_commit(
+        tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path / "repo")
+    monkeypatch.chdir(repo.worktree)
+    for name in ("a.txt", "b.txt"):
+        Path(name).write_text(f"{name}\n", encoding="utf-8")
+    runner = CliRunner()
+    assert runner.invoke(hallmark, ["add", "{name}.txt"]).output == (
+        "Changes to be committed\na.txt\nb.txt\n")
+    assert runner.invoke(hallmark, ["commit", "-m", "First"]).exit_code == 0
+
+    unchanged = "matched file(s) unchanged since the last commit\n"
+    assert runner.invoke(hallmark, ["add", "."]).output == f"2 {unchanged}"
+    Path("b.txt").write_text("edited\n", encoding="utf-8")
+    Path("c.txt").write_text("c.txt\n", encoding="utf-8")
+    expected = f"Changes to be committed\nb.txt\nc.txt\n1 {unchanged}"
+    assert runner.invoke(hallmark, ["add", "."]).output == expected
+    # a staged file is still a change to be committed when it is added again
+    assert runner.invoke(hallmark, ["add", "."]).output == expected
+    assert runner.invoke(hallmark, ["add", "a.txt", "c.txt"]).output == (
+        f"Changes to be committed\nc.txt\n1 {unchanged}")
+    assert runner.invoke(hallmark, ["commit", "-m", "Second"]).exit_code == 0
+
+    # a file gone from the folder leaves the catalog, which is a change too
+    Path("b.txt").unlink()
+    assert runner.invoke(hallmark, ["add", "."]).output == (
+        f"Changes to be committed\ndeleted: b.txt\n2 {unchanged}")
+    # with every file gone nothing matches, and the deletions are still named
+    Path("a.txt").unlink()
+    Path("c.txt").unlink()
+    assert runner.invoke(hallmark, ["add", "."]).output == (
+        "No files matched the format string.\nChanges to be committed\n"
+        "deleted: a.txt\ndeleted: b.txt\ndeleted: c.txt\n")
+    assert runner.invoke(hallmark, ["commit", "-m", "Gone"]).exit_code == 0
+    assert Repo(repo.worktree).state.data.empty
 
 
 def test_cli_add_lists_ten_unmatched_files(tmp_path, monkeypatch):

@@ -3,8 +3,9 @@ Create branches, check them out, and add worktrees for them.
 
 ``Repo.create_branch``, ``Repo.checkout`` and ``Repo.add_worktree`` call
 these functions. A local catalogue restores the target's files from the
-object store; a remote catalogue switches only ``.hm`` and leaves dataset
-files alone.
+object store. A remote catalogue switches ``.hm`` and puts back the downloads
+whose target version ``.hm/objects`` holds; it transfers nothing, and leaves
+the other downloads for ``hm download``.
 """
 
 import json
@@ -121,9 +122,6 @@ def _refuse_pending_state_changes(repo):
     """
     Used by checkout for remote catalogues.
     Refuse to switch while .hm holds changes, saying how to resolve them.
-
-    Unstaging keeps .hm files changed on disk, as git keeps the working copy,
-    so the message names the git command that discards them.
     """
     staged = sorted({diff.a_path or diff.b_path
                      for diff in repo.dothm.index.diff("HEAD")})
@@ -132,8 +130,24 @@ def _refuse_pending_state_changes(repo):
             "Commit or unstage hallmark state changes before checkout: "
             + ", ".join(staged)
             + " (hm commit -m MESSAGE, or hm restore --staged .)")
-    unstaged = sorted({diff.a_path or diff.b_path
-                       for diff in repo.dothm.index.diff(None)})
+    _refuse_unstaged_state_changes(repo)
+
+
+def _refuse_unstaged_state_changes(repo, target=None):
+    """
+    Used by checkout.
+    Refuse to switch while .hm files are changed on disk and not staged.
+
+    Unstaging keeps config.yml and meta.yml changed on disk, as git keeps the
+    working copy, so the message names the git command that discards them; the
+    TSVs are written again from the index. With ``target``, only the files
+    that differ in that revision count: the ones git would refuse to overwrite.
+    """
+    unstaged = {diff.a_path or diff.b_path for diff in repo.dothm.index.diff(None)}
+    if target is not None:
+        unstaged &= set(
+            repo.dothm.git.diff("--name-only", "HEAD", target, "--").splitlines())
+    unstaged = sorted(unstaged)
     if unstaged:
         raise CheckoutError(
             "Unstaged changes in .hm block checkout: " + ", ".join(unstaged)
@@ -271,8 +285,10 @@ def checkout(repo, target_branch):
     Switch to a branch, remote branch or commit, and update the worktree.
 
     A remote branch gets a local tracking branch; a commit leaves ``HEAD``
-    detached. A remote catalogue switches only ``.hm`` and refuses while it
-    holds uncommitted changes. A local catalogue restores the target's files
+    detached. A remote catalogue refuses while ``.hm`` holds uncommitted
+    changes; it switches ``.hm``, then replaces the downloads that hold
+    another version with the target's where ``.hm/objects`` has it, and
+    transfers nothing. A local catalogue restores the target's files
     from the object store, first fetching missing objects for a remote
     branch, and rolls everything back if a step fails. The state lock is
     held throughout, and a checkout that another process left unfinished is
@@ -339,8 +355,10 @@ def _checkout(repo, target_branch):
         else:
             repo.dothm.git.checkout(target_branch)
         repo.state = repo.dothm.load_state()
+        repo.checkout_placed = repo._place_stored_downloads()
         return True
     ensure_clean_tracked_files(repo)
+    _refuse_unstaged_state_changes(repo, resolved_target)
 
     has_local = target_kind == "branch"
     has_remote = target_kind == "remote"

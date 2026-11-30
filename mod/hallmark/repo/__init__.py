@@ -80,6 +80,7 @@ class Repo:
     dothm: Optional[Dothm] = None
     worktree: Optional[Worktree] = None
     download_result: Optional[dict] = None
+    checkout_placed: Optional[List[str]] = None
 
     @staticmethod
     def resolve_repo_paths(path: Union[Path, str]) -> Tuple[Path, Optional[Path]]:
@@ -126,6 +127,7 @@ class Repo:
                 recover_interrupted_checkout(self)
         self.state = self.dothm.load_state()
         self.download_result = None
+        self.checkout_placed = []
 
         # Linked worktrees share the main repository's object store.
         common = Path(self.dothm.common_dir).resolve().parent
@@ -254,6 +256,7 @@ class Repo:
 
         Existing destination files are preserved; an existing ``.hm``
         is rejected. Initialization does not discover or download data.
+        The empty catalogue is the first commit, so nothing is staged.
 
         Args:
             path (Path | str): Worktree or bare ``.hm`` repository destination.
@@ -271,12 +274,7 @@ class Repo:
         if dothm_path.exists() or dothm_path.is_symlink():
             raise DestinationExistsError(
                 f"Hallmark repository already exists: {dothm_path}")
-        dothm = Dothm.init(dothm_path)
-        (dothm.path / "config.yml").write_text(Dothm.config_template(),
-                                               encoding="utf-8")
-        dothm.write_yaml({}, "meta")
-        dothm.write_tsv(State().data, "data")
-        dothm.index.add(["config.yml", "meta.yml", "data.tsv"])
+        Dothm.init(dothm_path)
         if worktree_path is not None:
             Worktree.init(worktree_path)
         return cls(path)
@@ -448,7 +446,8 @@ class Repo:
             ``errors`` keys. Also stored in ``download_result``. Individual
             transfer failures are recorded in ``failed`` and ``errors``. The
             optional keys are described in
-            ``hallmark.remote.download.execute_download_plan``.
+            ``hallmark.remote.download.execute_download_plan``. Paths in the
+            result are ``str``; the plan's items hold them as ``Path``.
 
         Raises:
             TypeError: If ``plan`` is not a DownloadPlan.
@@ -681,17 +680,28 @@ class Repo:
         Args:
             fmt (str, optional): Data format specification.
             remote_name (str, optional): Name of the data remote. With one remote
-                it renames it, and sources that use the old name follow; with
+                it renames it, and sources that use the old name follow, unless
+                ``remote_url`` is new as well: then it adds a remote. With
                 several it selects one, or adds it when ``remote_url`` is given.
             remote_url (str, optional): URL of the data remote.
             remote_auth (str, optional): Local authentication profile name. An
                 empty string removes the reference; None leaves it unchanged.
-            remote_backend (str, optional): Registered data backend name.
+            remote_backend (str, optional): Registered data backend name. An
+                empty string restores automatic selection; None leaves it
+                unchanged, except that a new ``remote_url`` replaces a backend
+                that was the automatic choice for the old URL with the one for
+                the new URL.
             remote_backend_options (dict, optional): Backend-specific configuration.
             encoding_updates (dict[str, str], optional): Updates to encoding rules.
+                Only the field ``aspin`` takes a rule.
 
         Returns:
-            dict: Updated configuration dictionary.
+            dict: Updated configuration dictionary. Its ``remote`` entry has
+            the shape ``config.yml`` stores: absent without a remote, one
+            mapping when ``set_config`` alone set the remote, and a list of
+            mappings once ``add`` or a second remote wrote it.
+            ``hallmark.repo.config.normalize_remotes`` reads every shape as
+            a list.
 
         Raises:
             ValueError: If a value is invalid, or the new format does not suit the
@@ -733,9 +743,10 @@ class Repo:
             - ``untracked`` (list[str]): Worktree files the catalogue does not
               list.
             - ``remote_catalog`` (bool): Whether the catalogue is remote.
-            - ``outdated`` (list[str]): Downloads of a remote catalogue that
-              hold another version than their row, as after a checkout.
-            - ``outdated_stored`` (int): How many of those rows' files are in
+            - ``stale`` (list[str]): Downloads of a remote catalogue that
+              hold another version than their row, newer or older, as after
+              a checkout.
+            - ``stale_stored`` (int): How many of those rows' files are in
               ``.hm/objects``, so ``hm download`` places them without a
               transfer.
         """
@@ -770,8 +781,8 @@ class Repo:
         remote_catalog = is_remote_catalog(staged_state)
         worktree_modified: list[str] = []
         worktree_deleted: list[str] = []
-        outdated: list[str] = []
-        outdated_stored = 0
+        stale: list[str] = []
+        stale_stored = 0
         staged_paths = set(staged_map)
 
         # If the repository has a worktree, check for modified and missing tracked files
@@ -783,7 +794,7 @@ class Repo:
             else:
                 downloads = self._downloaded_rows(staged_state)
                 worktree_modified = self._downloads_changed_in_place(downloads)
-                outdated, outdated_stored = self._outdated_downloads(downloads)
+                stale, stale_stored = self._stale_downloads(downloads)
             worktree_root = Path(self.worktree)
             # generator that yields relative paths of all files in the worktree
             worktree_files = (full_path.relative_to(worktree_root).as_posix()
@@ -819,30 +830,30 @@ class Repo:
                 "deleted": sorted(worktree_deleted),
             },
             "untracked": sorted(untracked),
-            "outdated": outdated,
-            "outdated_stored": outdated_stored,
+            "stale": stale,
+            "stale_stored": stale_stored,
             "remote_catalog": remote_catalog,
         }
 
-    def outdated_downloads(self) -> tuple[list[str], int]:
+    def stale_downloads(self) -> tuple[list[str], int]:
         """
-        Return ``status``'s outdated downloads without its other checks.
+        Return ``status``'s stale downloads without its other checks.
 
         hm checkout reports them after switching a remote catalog, without
         walking the worktree for untracked files.
 
         Returns:
-            tuple[list[str], int]: ``status()["outdated"]`` and
-            ``status()["outdated_stored"]``; empty for a local catalog.
+            tuple[list[str], int]: ``status()["stale"]`` and
+            ``status()["stale_stored"]``; empty for a local catalog.
         """
         state = self.dothm.load_state(staged=True)
         if self.worktree is None or not is_remote_catalog(state):
             return [], 0
-        return self._outdated_downloads(self._downloaded_rows(state))
+        return self._stale_downloads(self._downloaded_rows(state))
 
     def _downloaded_rows(self, state) -> list[tuple[dict, Path]]:
         """
-        Used by status and outdated_downloads.
+        Used by status and stale_downloads.
         Return each catalog row with a SHA-1, and its path in the worktree.
 
         Resolving the path is the costly part of checking a download, so the
@@ -875,24 +886,37 @@ class Repo:
                 changed.append(path)
         return changed
 
-    def _outdated_downloads(self, downloads) -> tuple[list[str], int]:
+    def _stale_downloads(self, downloads) -> tuple[list[str], int]:
         """
-        Used by status and outdated_downloads.
+        Used by status and stale_downloads.
         List downloads that hold another version than their catalog row.
 
-        A checkout of a remote catalog switches only the catalog, so files
-        keep the other branch's content until hm download replaces them. A
-        file other than the row's object is outdated when its size differs
-        from the row's, or when it is a hard link to another stored object.
-        Only stats are compared; nothing is hashed.
+        A checkout of a remote catalog replaces only the files whose version
+        is in .hm/objects; the rest keep the other branch's content until hm
+        download replaces them. A file other than the row's object is stale
+        when its size differs from the row's, or when it is a hard link to
+        another stored object. Only stats are compared; nothing is hashed.
 
         Returns:
-            tuple[list[str], int]: The outdated paths, and how many of their
+            tuple[list[str], int]: The stale paths, and how many of their
             rows' objects are in .hm/objects, to be placed without a transfer.
         """
-        outdated, stored, stored_inodes = [], 0, None
+        stale, stored = [], 0
+        for row, _ in self._stale_rows(downloads):
+            stale.append(row["path"])
+            sha1 = row["sha1"]
+            if self.objects.contains(sha1) and not self.objects.changed(sha1):
+                stored += 1
+        return sorted(stale), stored
+
+    def _stale_rows(self, downloads) -> list[tuple[dict, Path]]:
+        """
+        Used by _stale_downloads and _place_stored_downloads.
+        Return the rows, with their paths, that _stale_downloads calls stale.
+        """
+        found, stored_inodes = [], None
         for row, destination in downloads:
-            path, sha1 = row["path"], row["sha1"]
+            sha1 = row["sha1"]
             try:
                 info = os.lstat(destination)
                 linked = self.objects.is_linked(sha1, destination)
@@ -910,10 +934,49 @@ class Repo:
                     stored_inodes = self.objects.by_inode()
                 if (info.st_dev, info.st_ino) not in stored_inodes:
                     continue
-            outdated.append(path)
-            if self.objects.contains(sha1) and not self.objects.changed(sha1):
-                stored += 1
-        return sorted(outdated), stored
+            found.append((row, destination))
+        return found
+
+    def _place_stored_downloads(self) -> list[str]:
+        """
+        Used by checkout.
+        Replace stale downloads with their rows' versions from .hm/objects.
+
+        A file is replaced only where nothing is lost and nothing is
+        transferred: it holds an unchanged stored object, and its row's
+        object is stored too. A link names its object by inode; a copy,
+        made where links are unavailable, is hashed. Any other file stays
+        as it is, stale, for hm download.
+
+        Returns:
+            list[str]: The paths replaced, sorted; empty for a local catalog.
+        """
+        from ..remote.download import _listed_under_own_name
+
+        if self.worktree is None or not is_remote_catalog(self.state):
+            return []
+        placed, stored_inodes, listings = [], None, {}
+        for row, destination in self._stale_rows(self._downloaded_rows(self.state)):
+            sha1 = row["sha1"]
+            try:
+                info = os.lstat(destination)
+                held = None
+                if info.st_nlink > 1:
+                    if stored_inodes is None:
+                        stored_inodes = self.objects.by_inode()
+                    held = stored_inodes.get((info.st_dev, info.st_ino))
+                if held is None:
+                    held = self.checksum(destination)
+                if (not self.objects.contains(held) or self.objects.changed(held)
+                        or not _listed_under_own_name(destination, listings)
+                        or not self.objects.verify(sha1)):
+                    continue
+                self.objects.materialize(sha1, destination, replace=True)
+            except (ValueError, OSError):
+                # The file stays; status still lists it as stale.
+                continue
+            placed.append(row["path"])
+        return sorted(placed)
 
     def add(self, fmt: str, encoding: bool = False, *, filter=None,
             remote_fmt=None, auth=None, backend=None, backend_options=None,
@@ -1074,7 +1137,9 @@ class Repo:
 
     def restore_staged(self, paths: list[str]) -> None:
         """
-        Unstage paths, leaving the worktree and the files in ``.hm`` as they are.
+        Unstage paths, leaving the worktree, ``.hm/config.yml`` and
+        ``.hm/meta.yml`` as they are. The TSVs in ``.hm`` are written again
+        from what stays staged, since hm reads them from there alone.
 
         A dataset path returns its catalogue rows to ``HEAD``, and a folder
         selects every row beneath it. A path inside ``.hm``, such as
@@ -1220,9 +1285,13 @@ class Repo:
         is not clean or checkout can't be completed safely.
 
         Tracked local files are rewritten from the target's state. A remote
-        catalog's checkout switches only the catalog: downloads that now hold
-        another version are listed in ``status()["outdated"]`` until
-        ``download`` replaces them, from .hm/objects where they are stored.
+        catalog's checkout replaces each download that holds another version
+        with its row's version where .hm/objects has it, and lists those paths
+        in ``checkout_placed``. A version never downloaded here is not
+        fetched: its file stays, listed in ``status()["stale"]`` until
+        ``download`` replaces it. Where downloads are copies rather than links,
+        as on Windows, a copy of the same size as its row is not checked;
+        ``download`` hashes it and puts the row's version back.
 
         Args:
             target_branch (string): Branch to switch to.
@@ -1232,6 +1301,7 @@ class Repo:
         Raises:
             CheckoutError: If the checkout cannot be completed safely.
         '''
+        self.checkout_placed = []
         return checkout(self, target_branch)
 
     def remove_worktree(

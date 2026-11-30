@@ -98,17 +98,31 @@ def _checksum_file_algorithm(path):
     return None
 
 
-def _attach_published_checksums(context, entries):
+def _attach_published_checksums(context, entries, selected=None):
     """
-    Read published checksum metadata and attach it to discovered paths.
+    Read published checksum metadata and attach it to the selected paths.
+
+    A manifest describes the files in its own folder and below, as
+    ``sha256sum --check`` run in that folder reads it. So a manifest is read
+    only when one of the ``selected`` paths, every path by default, is in
+    its folder or below, and only selected files get a digest.
 
     A name in a manifest is looked up beside the manifest first. A name
-    containing ``/`` may also be relative to the dataset root, or start
-    with the manifest's own folder name. Each file keeps its strongest
-    digest. Two published digests of one
-    algorithm that disagree, or one that disagrees with the server
-    listing's digest, raise DownloadError whatever order they are read in.
+    containing ``/`` may also be written from the dataset root, or start
+    with the manifest's own folder name, when that still names a file in
+    the manifest's folder. Each file keeps its strongest digest. Two
+    published digests of one algorithm that disagree, or one that disagrees
+    with the server listing's digest, raise DownloadError whatever order
+    they are read in.
     """
+    selected = set(entries if selected is None else selected)
+    folders = {"."} if selected else set()
+    for name in selected:
+        while "/" in name:
+            name = name.rpartition("/")[0]
+            if name in folders:
+                break
+            folders.add(name)
     strength = {name: index for index, name in
                 enumerate(CHECKSUM_ALGORITHMS_BY_STRENGTH)}
     known = {(path, entry.checksum_algorithm):
@@ -116,7 +130,8 @@ def _attach_published_checksums(context, entries):
              for path, entry in entries.items() if entry.checksum}
     for path in sorted(entries):
         manifest_algorithm = _checksum_file_algorithm(path)
-        if manifest_algorithm is None:
+        parent = PurePosixPath(path).parent
+        if manifest_algorithm is None or parent.as_posix() not in folders:
             continue
         try:
             text = context.read_text(path, large=True)
@@ -127,7 +142,7 @@ def _attach_published_checksums(context, entries):
             if type(exc) is not DownloadError:
                 raise
             raise DownloadError(f"Checksum manifest {path!r}: {exc}") from exc
-        parent = PurePosixPath(path).parent
+        inside = "" if parent.as_posix() == "." else parent.as_posix() + "/"
         for line in text.splitlines():
             if line.startswith("\\"):
                 raise DownloadError(
@@ -156,7 +171,8 @@ def _attach_published_checksums(context, entries):
             if parent.name == PurePosixPath(filename).parts[0]:
                 candidates.append((parent.parent / filename).as_posix())
             target = next((candidate for candidate in candidates
-                           if candidate in entries), None)
+                           if candidate in selected
+                           and candidate.startswith(inside)), None)
             if target is None:
                 continue
             earlier, source = known.setdefault(
@@ -206,8 +222,10 @@ def discover_remote_files(
     """
     Discover remote files and their published metadata recursively.
 
-    Directory listings and checksum manifests are read before filtering.
-    Dataset files are not downloaded to compute missing checksums.
+    Directory listings are read before filtering. A checksum manifest is
+    read when a selected file is in its folder or below, since it describes
+    those files. Dataset files are not downloaded to compute missing
+    checksums.
 
     Args:
         context (OperationContext): Source connection and cancellation state.
@@ -276,7 +294,7 @@ def discover_remote_files(
         for entry in context.transport.iter_entries(on_directory=report_progress):
             context.check_cancelled()
             add_file_entry(entry)
-        _attach_published_checksums(context, entries)
+        _attach_published_checksums(context, entries, matched_paths)
         selected = [entries[path] for path in sorted(matched_paths)]
         selected = context.transport.complete_entries(selected)
         if server_checksum is not None:

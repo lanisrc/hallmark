@@ -83,7 +83,7 @@ this order:
     name only once complete and verified;
 
 2.  hard-link the stored object into the ``Worktree``, atomically replacing
-    an outdated earlier download whose bytes stay in ``Objects``;
+    a stale earlier download whose bytes stay in ``Objects``;
 
 3.  record its SHA-1 in the ``State``, read again under a lock; and
 
@@ -196,6 +196,8 @@ Discovery reads listings and published checksum manifests, never dataset
 files, and stages its catalog only after a complete scan.
 Hallmark uses checksum manifests to verify data files and excludes the
 manifests themselves from the catalog.
+A manifest describes the files in its own folder and below, so it is read
+only when a selected file is there.
 A server without a usable listing needs a published catalog or a backend
 plugin.
 Filename formats belong to the whole catalog and sort the files of every

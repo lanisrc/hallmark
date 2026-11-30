@@ -51,7 +51,7 @@ def test_plan_reads_path_catalog_offline_and_preserves_unknown_sizes(
     assert plan.total_bytes is None
     assert plan.estimated_seconds is None
     assert "1 file(s) with unknown size" in plan.summary()
-    assert "estimated duration: unknown" in plan.summary()
+    assert "estimated duration" not in plan.summary()
     assert plan.items[0].mtime == "2026-09-18"
     assert plan.items[2].size_bytes == 0
 
@@ -107,7 +107,38 @@ def test_plan_is_immutable_and_copies_input_sequences(tmp_path):
         plan.items[0].size_bytes = 4
 
 
-def test_plan_summary_counts_outdated_files(tmp_path):
+@pytest.mark.parametrize("sizes, rate, expected", [
+    ((None, None), None, "2 file(s); size unknown"),
+    ((None, None), 3, "2 file(s); size unknown"),
+    ((6, None), 3, "2 file(s); 6 bytes known; 1 file(s) with unknown size"),
+    ((6, 0), None, "2 file(s); 6 bytes"),
+    ((6, 0), 3, "2 file(s); 6 bytes; estimated duration: about 2.0 seconds"),
+    ((), None, "0 file(s); 0 bytes"),
+])
+def test_plan_summary_gives_only_the_estimates_it_has(
+        tmp_path, sizes, rate, expected):
+    plan = DownloadPlan(
+        tuple(DownloadItem(Path(f"{index}.bin"), size_bytes=size)
+              for index, size in enumerate(sizes)),
+        "https://source.test/", tmp_path, estimated_bytes_per_second=rate)
+    assert plan.summary().splitlines()[0] == expected
+
+
+def test_plan_summary_of_stored_files_alone_names_no_transfer(tmp_path):
+    plan = DownloadPlan(
+        (), "https://source.test/", tmp_path, remote_backend="http",
+        stored_items=(DownloadItem(Path("a.bin"), sha1="a" * 40),
+                      DownloadItem(Path("b.bin"), sha1="b" * 40, replaces="c" * 40)),
+        skipped_items=(DownloadItem(Path("c.bin")),))
+    assert plan.summary() == (
+        "2 file(s) to place from .hm/objects; nothing to download\n"
+        f"Destination: {tmp_path}\n"
+        "Stale: 1 file(s) will be replaced (the replaced versions stay in "
+        ".hm/objects)\n"
+        "Already downloaded: c.bin")
+
+
+def test_plan_summary_counts_stale_files(tmp_path):
     old = "A" * 40
     plan = DownloadPlan(
         (DownloadItem(Path("a.bin"), replaces=old),
@@ -115,10 +146,10 @@ def test_plan_summary_counts_outdated_files(tmp_path):
          DownloadItem(Path("c.bin"))),
         "https://source.test/", tmp_path,
         stored_items=(DownloadItem(Path("d.bin"), sha1="d" * 40, replaces="e" * 40),))
-    assert [item.relative_path.name for item in plan.outdated_items] == [
+    assert [item.relative_path.name for item in plan.stale_items] == [
         "a.bin", "b.bin", "d.bin"]
     assert plan.items[0].replaces == "a" * 40
-    assert ("Outdated: 3 file(s) will be replaced (old versions stay in "
+    assert ("Stale: 3 file(s) will be replaced (the replaced versions stay in "
             ".hm/objects); 1 without a catalogued checksum are fetched to "
             "compare and kept if unchanged") in plan.summary()
     with pytest.raises(ValueError, match="replaces"):

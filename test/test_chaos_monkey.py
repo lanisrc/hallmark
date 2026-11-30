@@ -23,6 +23,7 @@ import random
 import pytest
 
 from chaos import check_invariants, fail_nth_replace, snapshot_hm
+from conftest import init_as_older_hm
 from hallmark import Repo
 from hallmark.error import CheckoutError, HallmarkError
 import hallmark.transport.http as http_transport
@@ -164,8 +165,9 @@ def test_local_monkey_keeps_repository_consistent(tmp_path, monkeypatch, request
 
 def test_checkout_before_first_commit_reports_a_documented_error(tmp_path):
     # Issue #58: this used to surface a raw GitCommandError, then a plain
-    # RuntimeError about data[0].fmt.
-    repo = Repo.init(tmp_path / "obs")
+    # RuntimeError about data[0].fmt. Since v0.3.0 hm init commits the empty
+    # catalogue; a repository made before that still has it staged.
+    repo = init_as_older_hm(tmp_path / "obs")
     assert repo.checkout("main") is False
     repo.create_branch("other")
     with pytest.raises(HallmarkError) as caught:

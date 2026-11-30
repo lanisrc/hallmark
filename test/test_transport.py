@@ -636,7 +636,8 @@ def test_http_manifest_auth_failure_is_not_optional(monkeypatch):
     from mock_server import MockServer
 
     server = MockServer("https://example.test/data/")
-    server.add_directory("", [("data-object", "export.sha256sums")])
+    server.add_directory("", [("data-object", "export.fits"),
+                              ("data-object", "export.sha256sums")])
     get = server.get
 
     def unauthorized(url, **kwargs):

@@ -29,11 +29,16 @@ SERVER_CHECKSUMS = CHECKSUM_ALGORITHMS
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
-def validate_source_name(name) -> str:
-    """Return a source name made of letters, digits, ``_`` and ``-``."""
+def validate_source_name(name, label="Source") -> str:
+    """
+    Return a source name made of letters, digits, ``_`` and ``-``.
+
+    ``label`` names what is checked in the error; the name of a new remote
+    that ``hm add --remote`` makes follows the same rule.
+    """
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise ValueError(
-            "Source names use 1-64 letters, digits, '_' or '-', "
+            f"{label} names use 1-64 letters, digits, '_' or '-', "
             "starting with a letter or digit")
     return name
 

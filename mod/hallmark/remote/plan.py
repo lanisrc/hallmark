@@ -20,6 +20,8 @@ class DownloadItem:
 
     Attributes:
         relative_path (Path): Catalogue path, relative to the destination.
+            Download results and the catalogue's ``path`` column hold the
+            same path as text: ``relative_path.as_posix()``.
         checksum (str | tuple, optional): Digest or (algorithm, digest) pair.
         size_bytes (int, optional): Recorded file size; None if unknown.
         mtime (str, optional): Recorded modification time; None if unknown.
@@ -29,7 +31,7 @@ class DownloadItem:
             differs from ``relative_path``, as for a source with a prefix.
         sha1 (str, optional): SHA-1 of the file's content when the catalogue
             already knows it, for example from an earlier download.
-        replaces (str, optional): SHA-1 of an outdated file at the
+        replaces (str, optional): SHA-1 of a stale file at the
             destination that this item replaces. Its bytes stay in the
             object store.
     """
@@ -107,8 +109,9 @@ class DownloadPlan:
         stored_items (tuple[DownloadItem]): Files whose content is already in
             the object store; they are placed without a transfer.
 
-    Items whose ``replaces`` is set, listed by ``outdated_items``, replace an
-    earlier download that no longer matches its catalogue row.
+    Items whose ``replaces`` is set, listed by ``stale_items``, replace a
+    download that holds another version than its catalogue row: an earlier
+    one after the server changed, a later one after a checkout back.
     """
 
     items: tuple[DownloadItem, ...]
@@ -174,8 +177,8 @@ class DownloadPlan:
         return bool(self.file_count)
 
     @property
-    def outdated_items(self) -> tuple[DownloadItem, ...]:
-        """Items that replace an outdated file at their destination."""
+    def stale_items(self) -> tuple[DownloadItem, ...]:
+        """Items that replace a stale file at their destination."""
         return tuple(item for item in self.items + self.stored_items
                      if item.replaces is not None)
 
@@ -203,20 +206,26 @@ class DownloadPlan:
 
     def summary(self) -> str:
         """
-        Describe the planned transfer, including unavailable estimates.
+        Describe the planned transfer with the estimates it has.
 
         Returns:
-            str: File count, size and duration estimates, source, and destination.
+            str: File count, size, source, and destination. The size reads
+            "size unknown" when no file has a recorded size. A duration follows
+            it only when the plan has a rate and every size.
             A plan using several remotes lists each with its file count. Further
-            lines count files placed from ``.hm/objects`` and outdated files to be
-            replaced, and name files already downloaded. URL credentials, query
-            parameters, and fragments are omitted.
+            lines count files placed from ``.hm/objects`` and stale files to be
+            replaced, and name files already downloaded. A plan that only
+            places files from ``.hm/objects`` says so in place of the
+            estimates and the source. URL credentials, query parameters, and
+            fragments are omitted.
         """
         size = f"{self.known_bytes:,} bytes"
-        if self.unknown_size_count:
+        if self.items and self.unknown_size_count == len(self.items):
+            size = "size unknown"
+        elif self.unknown_size_count:
             size += f" known; {self.unknown_size_count} file(s) with unknown size"
-        duration = ("unknown" if self.estimated_seconds is None
-                    else f"about {self.estimated_seconds:.1f} seconds")
+        if self.estimated_seconds is not None:
+            size += f"; estimated duration: about {self.estimated_seconds:.1f} seconds"
         source = "Source: <none>"
         if self.remote_url:
             source = f"Source: {_display_url(self.remote_url)}"
@@ -230,24 +239,27 @@ class DownloadPlan:
                 f"\n  {name}: {_display_url(remote['url'])} "
                 f"({counts.get(name, 0)} file(s))"
                 for name, remote in self.remotes.items())
+        head = f"{self.file_count} file(s); {size}\n{source}"
         skipped = ""
-        if self.stored_items:
-            skipped += (f"\nAlready in .hm/objects: {len(self.stored_items)} file(s) "
-                        "(no transfer)")
-        outdated = self.outdated_items
-        if outdated:
-            skipped += (f"\nOutdated: {len(outdated)} file(s) will be replaced "
-                        "(old versions stay in .hm/objects)")
+        if self.stored_items and not self.items:
+            # No server is contacted, so there is no size, duration or source.
+            head = (f"{len(self.stored_items)} file(s) to place from .hm/objects; "
+                    "nothing to download")
+        elif self.stored_items:
+            skipped += (f"\n{len(self.stored_items)} file(s) are already in "
+                        ".hm/objects and are not downloaded again")
+        stale = self.stale_items
+        if stale:
+            skipped += (f"\nStale: {len(stale)} file(s) will be replaced "
+                        "(the replaced versions stay in .hm/objects)")
             unverified = sum(item.checksum is None and item.sha1 is None
-                             for item in outdated)
+                             for item in stale)
             if unverified:
                 skipped += (f"; {unverified} without a catalogued checksum are "
                             "fetched to compare and kept if unchanged")
         for item in self.skipped_items:
             skipped += f"\nAlready downloaded: {item.relative_path.as_posix()}"
-        return (f"{self.file_count} file(s); {size}; estimated duration: {duration}"
-                f"\n{source}"
-                f"\nDestination: {self.output_path}{skipped}")
+        return f"{head}\nDestination: {self.output_path}{skipped}"
 
 
 def _display_url(url: str) -> str:

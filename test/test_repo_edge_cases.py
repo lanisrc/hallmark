@@ -26,6 +26,7 @@ from hallmark.repo.history import (
     fetch_missing_objects_from_remote,
     load_branch_state)
 from hallmark.utils import INCOMPLETE_WORKTREE_MARKER
+from conftest import init_as_older_hm
 
 
 FMT = "a{a}_i{i}.h5"
@@ -139,6 +140,38 @@ def _repo_on_unborn_branch(tmp_path):
     return Repo(tmp_path / "repo")
 
 
+### the first commit ###
+
+def test_init_commits_the_empty_catalogue(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+
+    first = repo.dothm.head.commit
+    assert not first.parents
+    assert sorted(item.path for item in first.tree) == ["README.md", *INITIAL_STATE]
+    assert repo.status()["staged"]["state"] == []
+    # nothing was added, so there is nothing to commit
+    assert repo.commit("Nothing added") is False
+    assert repo.dothm.head.commit == first
+
+
+def test_a_branch_made_right_after_init_can_be_checked_out(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    repo.create_branch("other")
+
+    assert repo.checkout("other") is True
+    assert repo.checkout("main") is True
+    assert repo.status()["staged"]["state"] == []
+
+
+def test_a_catalogue_of_an_older_hm_keeps_its_staged_first_state(tmp_path):
+    repo = init_as_older_hm(tmp_path / "repo")
+
+    assert [item.path for item in repo.dothm.head.commit.tree] == ["README.md"]
+    assert repo.status()["staged"]["state"] == INITIAL_STATE
+    assert repo.commit("Empty catalogue") is True
+    assert repo.status()["staged"]["state"] == []
+
+
 ### bare repositories ###
 
 @pytest.fixture
@@ -159,7 +192,7 @@ def test_bare_repository_refuses_operations_on_data_files(
         bare_repo, operation, error, message):
     with pytest.raises(error, match=message):
         operation(bare_repo)
-    assert bare_repo.status()["staged"]["state"] == INITIAL_STATE
+    assert bare_repo.status()["staged"]["state"] == []
 
 
 @pytest.mark.parametrize("inspect,error", [
@@ -176,7 +209,7 @@ def test_bare_repository_status_reports_state_but_no_data_files(bare_repo):
     status = bare_repo.status()
 
     assert status["branch"] == "main"
-    assert status["staged"]["state"] == INITIAL_STATE
+    assert status["staged"]["state"] == []
     assert status["worktree"] == {"modified": [], "deleted": []}
     assert status["untracked"] == []
 
@@ -357,6 +390,23 @@ def test_restore_staged_unstages_a_state_file_and_keeps_it_on_disk(tmp_path):
         repo.dothm.path / "config.yml").read_text(encoding="utf-8")
 
 
+def test_restore_staged_writes_the_catalogue_it_unstaged_to_disk(tmp_path):
+    repo = _committed_repo(tmp_path)
+    committed = (repo.dothm.path / "data.tsv").read_bytes()
+    _write(repo.worktree, "a0_i30.h5", "a0_i60.h5")
+    repo.add(".")
+
+    # one of two rows unstaged: the file holds the staged catalogue
+    repo.restore_staged(["a0_i30.h5"])
+    status = repo.status()
+    assert status["staged"]["added"] == ["a0_i60.h5"]
+    assert status["worktree"] == {"modified": [], "deleted": []}
+
+    repo.restore_staged(["."])
+    assert (repo.dothm.path / "data.tsv").read_bytes() == committed
+    assert repo.status()["worktree"] == {"modified": [], "deleted": []}
+
+
 @pytest.mark.parametrize("path", [
     ".hm/objects", ".hm/versions.yml", ".hm/versions/a0_i0.h5"])
 def test_restore_staged_refuses_the_object_store_and_version_records(
@@ -476,7 +526,11 @@ def test_checkout_of_a_branch_made_right_after_init(tmp_path):
 
 def test_checkout_of_a_branch_without_state_files_made_from_the_first_commit(
         tmp_path):
-    repo = _committed_repo(tmp_path)
+    # the first commit of an hm before v0.3.0 held only README.md
+    repo = init_as_older_hm(tmp_path / "repo")
+    _write(repo.worktree, "a0_i0.h5")
+    repo.add(FMT)
+    repo.commit("First dataset")
     first_commit = repo.dothm.head.commit.parents[0]
     assert [item.path for item in first_commit.tree] == ["README.md"]
     assert repo.checkout(first_commit.hexsha) is True
@@ -520,9 +574,10 @@ def test_checkout_refuses_a_catalogue_with_files_but_no_filename_format(
 
 
 @pytest.mark.parametrize("make_repo,branch,staged", [
-    (lambda path: Repo.init(path / "repo"), "main", INITIAL_STATE),
+    (lambda path: Repo.init(path / "repo"), "main", []),
+    (lambda path: init_as_older_hm(path / "repo"), "main", INITIAL_STATE),
     (_repo_on_unborn_branch, "fresh", ["README.md", *INITIAL_STATE]),
-], ids=["after-init", "unborn"])
+], ids=["after-init", "after-older-init", "unborn"])
 def test_checkout_of_the_current_branch_keeps_the_staged_state(
         tmp_path, make_repo, branch, staged):
     repo = make_repo(tmp_path)

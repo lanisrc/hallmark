@@ -196,8 +196,10 @@ class Dothm(Repo):
         """
         Create a ``.hm`` git repository, with ``main`` as its first branch.
 
-        A repository without commits gets a ``README.md`` and an initial
-        commit, so it always has a ``HEAD``.
+        A repository without commits gets an initial commit, so it always
+        has a ``HEAD``. The commit holds a ``README.md`` and an empty
+        catalogue: the ``config.yml`` of ``config_template``, ``meta.yml``
+        and ``data.tsv``. Nothing is left staged.
 
         Args:
             *args: Positional arguments of ``git.Repo.init``, such as the path.
@@ -228,8 +230,13 @@ class Dothm(Repo):
     See https://lanisrc.github.io/hallmark/ for `hallmark` usage.
     """,
                 encoding="utf-8")
-            # add the README.md file to the git index and commit it
-            dothm.index.add([readme_path])
+            # the empty catalogue belongs to the first commit: left staged, it
+            # reads as a change the user made, and checkout refuses to switch
+            (dothm.path / "config.yml").write_text(
+                cls.config_template(), encoding="utf-8")
+            dothm.write_yaml({}, "meta")
+            dothm.write_tsv(State().data, "data")
+            dothm.index.add(["README.md", "config.yml", "meta.yml", "data.tsv"])
             dothm.index.commit("Initial commit: local `.hm` repository")
 
         return dothm
@@ -261,9 +268,10 @@ remote:
         """
         Clone a ``.hm`` git repository.
 
-        A clone of a repository that holds only its initial ``README.md``
-        commit gets a ``config.yml`` from ``config_template``, an empty
-        ``meta.yml`` and an empty ``data.tsv``, staged but not committed.
+        Before v0.3.0 the initial commit held only ``README.md``. A clone of
+        such a repository with nothing else committed gets a ``config.yml``
+        from ``config_template``, an empty ``meta.yml`` and an empty
+        ``data.tsv``, staged but not committed.
 
         Args:
             url (str): Git URL or path of the ``.hm`` repository to clone.
@@ -590,9 +598,24 @@ remote:
         else:
             self.index.reset(head, paths=sorted(paths), working_tree=False)
 
+    def _write_tables_from_index(self) -> None:
+        """
+        Used by restore_index.
+        Write each TSV the index holds to its file in ``.hm``.
+
+        hm reads the TSVs from the index alone. A file that kept the rows an
+        unstage took back would show as a change that no hm command can stage
+        or discard, and would block a checkout.
+        """
+        names = [path for path, stage in self.index.entries
+                 if stage == 0 and "/" not in path and path.lower().endswith(".tsv")]
+        if names:
+            self.git.checkout_index("--force", "-u", "--", *names)
+
     def restore_index(self, files=(), rows=()) -> None:
         """
-        Unstage paths, leaving every file in ``.hm`` as it is on disk.
+        Unstage paths. ``config.yml`` and ``meta.yml`` stay as they are on
+        disk; the TSVs are written again from the index.
 
         Args:
             files (Sequence[str]): Paths inside ``.hm`` such as ``config.yml``,
@@ -618,6 +641,7 @@ remote:
                     index.write()
                 else:
                     self.index.reset(head, working_tree=False)
+                self._write_tables_from_index()
                 return
             head_paths = ({blob.path for blob in head.tree.traverse()
                            if blob.type == "blob"} if head is not None else set())
@@ -630,6 +654,7 @@ remote:
                 self._reset_to_head(head, files)
             if rows:
                 self._restore_rows(head, head_paths, rows)
+            self._write_tables_from_index()
         except Exception:
             index = self.index
             index.entries = original

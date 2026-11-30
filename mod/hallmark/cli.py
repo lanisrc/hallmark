@@ -33,6 +33,8 @@ from .remote.download import DownloadError
 from .remote.discovery import discover_remote_files, path_matches
 from .remote.sources import SourceSpec
 from .repo.config import normalize_remotes
+from .repo.history import load_head_state
+from .repo.manifest import file_versions_by_path
 from .repo.state import is_remote_catalog
 from .transport import OperationContext, RemoteSpec
 from .transport.base import AccessRefused
@@ -137,8 +139,8 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
         click.echo(f"Placed {len(from_store)} file(s) from .hm/objects")
     replaced = results.get("replaced", [])
     if replaced:
-        click.echo(f"Replaced {len(replaced)} outdated file(s); "
-                   "old versions stay in .hm/objects")
+        click.echo(f"Replaced {len(replaced)} stale file(s); "
+                   "the replaced versions stay in .hm/objects")
     unchanged = results.get("unchanged", [])
     if unchanged:
         click.echo(f"Fetched {len(unchanged)} file(s) to compare; "
@@ -150,6 +152,15 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
             click.echo(f"  {path}")
     if results.get("catalog_upgraded"):
         click.echo("Recorded this older catalog's source, as hm add URL does")
+    succeeded = results["succeeded"]
+    failed = results["failed"]
+    total_mb = results["total_bytes"] / (1024 * 1024)
+    # Files placed from the store were not downloaded again.
+    transferred = succeeded - len(from_store)
+    if failed == 0 and (transferred or not (from_store or results.get("staged"))):
+        click.echo(
+            f"Successfully downloaded {transferred} files "f"({total_mb:.1f} MB)")
+    # What is left to do comes after what was done.
     if results.get("staged"):
         click.echo(f"Staged SHA-1 for {results['staged']} file(s); "
                    "run hm commit to record them")
@@ -158,16 +169,7 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
     if results.get("staging_error"):
         click.echo(results["staging_error"], err=True)
         click.echo("Run hm download again to record them.", err=True)
-    succeeded = results["succeeded"]
-    failed = results["failed"]
-    total_mb = results["total_bytes"] / (1024 * 1024)
-    # If there were no failed downloads, report success and exit.
-    # Files placed from the store were not downloaded again.
-    transferred = succeeded - len(from_store)
     if failed == 0:
-        if transferred or not (from_store or results.get("staged")):
-            click.echo(
-                f"Successfully downloaded {transferred} files "f"({total_mb:.1f} MB)")
         if results.get("staging_error"):
             raise ClickException("Downloaded files were not recorded")
         # bail out of the function early since there are no errors to report
@@ -189,6 +191,11 @@ def _report_download_results(results: dict, auth_hint=None) -> None:
             click.echo(auth_hint(name, profile), err=True)
     # raise a ClickException to indicate failure
     raise ClickException(f"Failed to download {failed} file(s)")
+
+
+def _approval_question(plan) -> str:
+    """Ask to place, not to download, when the plan transfers nothing."""
+    return "Download these files?" if plan.items else "Place these files?"
 
 
 def _run_download(repo, plan, *, max_workers):
@@ -214,7 +221,7 @@ def _run_download(repo, plan, *, max_workers):
             if results.get("staged") or results.get("staging_error"):
                 _report_download_results(results)
         return
-    if not click.confirm("Download these files?", default=False):
+    if not click.confirm(_approval_question(plan), default=False):
         click.echo("Skipped download.")
         return
     results = repo.download(plan, approved=True, max_workers=max_workers,
@@ -307,7 +314,8 @@ def init(path):
     """Initialize an empty hallmark repository at PATH.
 
     PATH defaults to the current directory. Existing files are kept, and a
-    folder that already has a .hm repository is refused.
+    folder that already has a .hm repository is refused. The empty catalog
+    is the first commit, so nothing is staged afterwards.
     """
     with _translate_cli_errors(
         GitError, ValueError, OSError,
@@ -328,8 +336,8 @@ def info(repo):
     click.echo(f'hallmark worktree: "{repo.worktree}"')
 
 
-def _outdated_hint(stored: int) -> str:
-    """Say how to bring outdated downloads in line, and how many need no transfer."""
+def _stale_hint(stored: int) -> str:
+    """Say how to bring stale downloads in line, and how many need no transfer."""
     return f"run hm download; {stored} in .hm/objects"
 
 
@@ -383,16 +391,16 @@ def status(repo):
         click.secho("Untracked files:", fg="red")
         for path in untracked:
             click.echo("  " + click.style(path, fg="red"))
-    outdated = snapshot["outdated"]
-    if outdated:
+    stale = snapshot["stale"]
+    if stale:
         click.echo("")
-        hint = _outdated_hint(snapshot["outdated_stored"])
-        click.secho(f"Outdated downloads ({hint}):", fg="red")
-        for path in outdated:
+        hint = _stale_hint(snapshot["stale_stored"])
+        click.secho(f"Stale downloads ({hint}):", fg="red")
+        for path in stale:
             click.echo("  " + click.style(path, fg="red"))
 
     if not any((staged["state"], staged["added"], staged["modified"], staged["deleted"],
-                worktree["modified"], worktree["deleted"], untracked, outdated)):
+                worktree["modified"], worktree["deleted"], untracked, stale)):
         click.echo("")
         if snapshot.get("remote_catalog"):
             click.echo("nothing to commit, remote catalog unchanged")
@@ -569,10 +577,24 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
 
     if pf.empty:
         click.echo("No files matched the format string.")
-    else:
+    # a matched file that is as HEAD has it is not a change; a HEAD file the
+    # catalog no longer holds is, unless it is listed below as pruned
+    committed = file_versions_by_path(load_head_state(repo))
+    staged = file_versions_by_path(repo.state)
+    matched = [] if pf.empty else list(pf.path)
+    changed = [path for path in matched
+               if committed.get(path) != staged.get(path)]
+    deleted = sorted(set(committed) - set(staged)
+                     - set(pf.attrs.get("removed", [])))
+    if changed or deleted:
         click.echo("Changes to be committed")
-        for path in pf.path:
+        for path in changed:
             click.echo(path)
+        for path in deleted:
+            click.echo(f"deleted: {path}")
+    if len(changed) < len(matched):
+        click.echo(f"{len(matched) - len(changed)} matched file(s) unchanged "
+                   "since the last commit")
     case_clashes = pf.attrs.get("case_clashes", [])
     if case_clashes:
         click.echo("Warning: these paths differ only in letter case, so they "
@@ -595,14 +617,24 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
     if kept:
         click.echo(f"Kept in the catalog, though no longer on the server: "
                    f"{len(kept)} file(s)")
+        for path in kept[:10]:
+            click.echo(f"  {path}")
+        if len(kept) > 10:
+            click.echo(f"  ... and {len(kept) - 10} more")
     changed = pf.attrs.get("changed", [])
     if changed:
+        # Downloading first puts the new rows and their SHA-1s in one commit.
         click.echo(f"Changed upstream ({len(changed)}); run hm download to "
-                   "replace the local copies:")
+                   "replace the local copies, then hm commit:")
         for path in changed[:10]:
             click.echo(f"  {path}")
         if len(changed) > 10:
             click.echo(f"  ... and {len(changed) - 10} more")
+    unverified = pf.attrs.get("unverified", [])
+    if unverified:
+        click.echo(f"{len(unverified)} of {len(pf)} file(s) have no checksum in "
+                   "the catalog; their first download is not checked "
+                   "against one")
 
     # display unmatched files that were skipped
     unmatched = pf.attrs.get("unmatched", [])
@@ -689,7 +721,7 @@ def detect(ctx, remote, filters, add_fmts):
                    + "".join(f' --filter "{pattern}"' for pattern in filters))
 
 
-@hallmark.command(short_help="Unstage paths without changing files.")
+@hallmark.command(short_help="Unstage paths without changing your files.")
 @click.option("--staged", is_flag=True)
 @click.argument("paths", nargs=-1)
 @_pass_repo
@@ -720,15 +752,23 @@ def restore(repo, staged, paths):
 
 @hallmark.command("set-config", short_help="Update hallmark branch config.")
 @click.option("--fmt")
-@click.option("--remote-name")
-@click.option("--remote-url")
+@click.option("--remote-name",
+              help="Rename the only data remote, or select one of several. A new "
+                   "name with a new --remote-url adds a remote.")
+@click.option("--remote-url",
+              help="New URL for the selected remote, or the URL of the one added. "
+                   "A backend hm chose for the old URL becomes its choice for "
+                   "the new one.")
 @click.option("--remote-auth",
               help="Local auth profile name (HTTP, S3 or SSH). An empty string "
                    "removes the reference.")
 @click.option("--remote-backend", help="Registered data backend name.")
 @click.option("--remote-backend-options", type=click.Path(exists=True, dir_okay=False),
               help="YAML mapping of backend-specific options.")
-@click.option("--encoding", "encodings", multiple=True)
+@click.option("--encoding", "encodings", multiple=True,
+              help="Rule for hm add --regex, as aspin=REGEX: each match in a file "
+                   'name is read as "-" and its first group. Only the field aspin '
+                   "takes a rule.")
 @_pass_repo
 def set_config(repo, fmt, remote_name, remote_url, remote_auth, remote_backend,
                remote_backend_options, encodings):
@@ -742,10 +782,10 @@ def set_config(repo, fmt, remote_name, remote_url, remote_auth, remote_backend,
     encoding_updates = {}
     for item in encodings:
         if "=" not in item:
-            raise ClickException('encoding values must use FIELD=REGEX')
+            raise ClickException('encoding values must use aspin=REGEX')
         field, regex = item.split("=", 1)
         if not field.strip():
-            raise ClickException('encoding values must use FIELD=REGEX')
+            raise ClickException('encoding values must use aspin=REGEX')
         encoding_updates[field.strip()] = regex
 
     # use the _translate_cli_errors context manager to handle specific exceptions
@@ -873,10 +913,12 @@ def checkout(repo, target_branch):
 
     Local files tracked by hallmark are rewritten from TARGET's state;
     unrelated files are left alone unless they block restoration of a
-    tracked path. A remote catalog's checkout switches only the catalog:
-    downloads that now hold another version are reported as outdated, and
-    `hm download` brings them in line, from .hm/objects without a transfer
-    where they are stored.
+    tracked path. A remote catalog's checkout replaces downloads that now
+    hold another version with TARGET's, where .hm/objects has it. A version
+    never downloaded here is not fetched: its file is reported as stale,
+    and `hm download` replaces it. Where downloads are copies rather than
+    links, as on Windows, a copy of the same size is not checked; `hm
+    download` checks it and puts TARGET's version back.
     """
     # use the _translate_cli_errors context manager to handle specific exceptions
     with _translate_cli_errors(*_REPO_READ_ERRORS):
@@ -893,11 +935,14 @@ def checkout(repo, target_branch):
     else:
         click.echo(f'Switched to branch "{snapshot["current"]}".')
     if is_remote_catalog(repo.state):
+        if repo.checkout_placed:
+            click.echo(f"Placed {len(repo.checkout_placed)} file(s) "
+                       "from .hm/objects")
         with _translate_cli_errors(*_REPO_READ_ERRORS):
-            outdated, stored = repo.outdated_downloads()
-        if outdated:
-            click.echo(f"Outdated downloads: {len(outdated)} file(s) "
-                       f"({_outdated_hint(stored)})")
+            stale, stored = repo.stale_downloads()
+        if stale:
+            click.echo(f"Stale downloads: {len(stale)} file(s) "
+                       f"({_stale_hint(stored)})")
 
 
 @hallmark.group(short_help="Manage hallmark worktrees.")
@@ -1013,7 +1058,8 @@ def download(repo, files, tsv_names, download_all, filters, fmt, remote_name,
 
     Each file comes from the remote of the source that cataloged it.
     Preview the selection with --dry-run. Every nonempty download displays
-    its plan and asks for confirmation before transferring files.
+    its plan and asks for confirmation before transferring files, or before
+    placing them from .hm/objects when nothing needs a transfer.
     """
     if download_all and (files or tsv_names):
         raise ClickException("--all cannot be combined with file paths or --tsv")
@@ -1034,7 +1080,7 @@ def download(repo, files, tsv_names, download_all, filters, fmt, remote_name,
                 (item, ["from .hm/objects"]) for item in plan.stored_items]
             for item, notes in listed[:20]:
                 if item.replaces:
-                    notes = notes + ["replaces an outdated file"]
+                    notes = notes + ["replaces a stale file"]
                 note = f" ({', '.join(notes)})" if notes else ""
                 click.echo(f"  {item.relative_path.as_posix()}{note}")
             if plan.file_count > 20:
@@ -1079,7 +1125,7 @@ def clone(url, path, auth, filters, fmt, source_type, no_download, max_workers):
 
     def approve(plan):
         click.echo(plan.summary())
-        return click.confirm("Download these files?", default=False)
+        return click.confirm(_approval_question(plan), default=False)
 
     def auth_hint(name, profile):
         label, command = _remote_auth(name)

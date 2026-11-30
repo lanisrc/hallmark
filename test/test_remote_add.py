@@ -943,6 +943,69 @@ def test_readding_a_source_asks_about_files_gone_from_the_server(
         "M87_003.fits", "M87_004.fits"]
 
 
+def test_a_manifest_outside_the_filter_does_not_stop_hm_add(
+        tmp_path, monkeypatch, remote_listing):
+    pages, reads = remote_listing
+    pages[""] = _listing("data/", "old/")
+    pages["data/"] = _listing("M87_001.fits", "SHA256SUMS")
+    pages["data/SHA256SUMS"] = "a" * 64 + "  M87_001.fits\n"
+    pages["old/"] = _listing("M87_000.fits", "MD5SUMS")
+    pages["old/MD5SUMS"] = "\\" + "b" * 32 + "  x\\ny.fits\n"
+    repo = Repo.init(tmp_path / "data")
+    monkeypatch.chdir(repo.worktree)
+
+    output = CliRunner().invoke(hallmark, ["add", ROOT, "--filter", "data/*.fits"])
+    assert output.exit_code == 0, output.output
+    assert "old/MD5SUMS" not in reads
+    state = Repo(repo.worktree).state.data
+    assert (state.path.tolist(), state.checksum.tolist()) == (
+        ["data/M87_001.fits"], ["a" * 64])
+    # selecting the folder of the unusable manifest still stops
+    with pytest.raises(DownloadError, match="Remote scan failed .* 'old/MD5SUMS'"):
+        repo.add(ROOT, source="everything")
+
+
+def test_keep_missing_names_the_files_it_keeps(tmp_path, monkeypatch, remote_listing):
+    pages, _ = remote_listing
+    names = [f"M87_{day:03d}.fits" for day in range(1, 13)]
+    pages[""] = _listing(*names)
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT, filter="*.fits")
+    monkeypatch.chdir(repo.worktree)
+    pages[""] = _listing("M87_013.fits")
+    output = CliRunner().invoke(
+        hallmark, ["add", ROOT, "--filter", "*.fits", "--keep-missing"])
+    assert output.exit_code == 0, output.output
+    assert ("Kept in the catalog, though no longer on the server: 12 file(s)\n"
+            + "".join(f"  {name}\n" for name in names[:10])
+            + "  ... and 2 more\n") in output.output
+
+
+def test_add_counts_the_files_without_a_checksum(tmp_path, monkeypatch, remote_listing):
+    pages, _ = remote_listing
+    names = ("a.fits", "b.fits", "c.fits")
+    pages[""] = _listing(*names, "SHA256SUMS", sizes=dict.fromkeys(names, 4))
+    pages["SHA256SUMS"] = "a" * 64 + "  a.fits\n"
+    repo = Repo.init(tmp_path / "data")
+    rows = repo.add(ROOT, filter="*.fits")
+    # only a.fits has a published checksum
+    assert rows.attrs["unverified"] == ["b.fits", "c.fits"]
+    # a download records the SHA-1 this way; the next one is checked against it
+    repo.state.data.loc[repo.state.data.path == "c.fits", "sha1"] = "3" * 40
+    repo.dothm.save_state(repo.state)
+    monkeypatch.chdir(repo.worktree)
+    output = CliRunner().invoke(hallmark, ["add", ROOT, "--filter", "*.fits"])
+    assert output.exit_code == 0, output.output
+    assert ("1 of 3 file(s) have no checksum in the catalog; their first "
+            "download is not checked against one\n") in output.output
+    # nothing is said when every file has one
+    pages["SHA256SUMS"] = "".join(
+        f"{digit * 64}  {name}\n" for digit, name in zip("abc", names))
+    output = CliRunner().invoke(hallmark, ["add", ROOT, "--filter", "*.fits"])
+    assert output.exit_code == 0, output.output
+    assert "have no checksum" not in output.output
+
+
 def test_known_sha1_is_kept_only_for_unchanged_files(tmp_path, remote_listing):
     pages, _ = remote_listing
     pages[""] = _listing("a.fits", "b.fits", sizes={"a.fits": 4, "b.fits": 5})
@@ -976,8 +1039,8 @@ def test_readding_a_source_lists_files_changed_on_the_server(tmp_path, remote_li
     monkeypatch.chdir(repo.worktree)
     result = CliRunner().invoke(hallmark, ["add", ROOT])
     assert result.exit_code == 0, result.output
-    assert ("Changed upstream (2); run hm download to replace the local copies:\n"
-            "  b.fits\n  d.fits\n") in result.output
+    assert ("Changed upstream (2); run hm download to replace the local copies, "
+            "then hm commit:\n  b.fits\n  d.fits\n") in result.output
 
 
 def test_remote_name_selects_or_creates_a_remote(tmp_path, remote_listing):
@@ -985,7 +1048,7 @@ def test_remote_name_selects_or_creates_a_remote(tmp_path, remote_listing):
     repo.add(ROOT, filter="*.fits")
     with pytest.raises(ValueError, match="not inside remote 'origin'"):
         repo.add("https://other.test/data/", remote="origin")
-    with pytest.raises(ValueError, match="Source names"):
+    with pytest.raises(ValueError, match="^Remote names use"):
         repo.add("https://other.test/data/", remote="bad name")
     repo.add("https://other.test/data/", remote="mirror", source="copy",
              prefix="mirror", filter="*.txt")
@@ -1035,6 +1098,66 @@ def test_renaming_a_remote_keeps_its_sources(tmp_path, remote_listing):
     repo.add(ROOT, filter="*.fits")
     assert [s["name"] for s in repo.state.config["sources"]] == [
         "origin", "origin-sub"]
+
+
+def test_a_second_remote_names_the_unnamed_first_one_origin(tmp_path):
+    # set-config --remote-url alone saves a remote without a name
+    repo = Repo.init(tmp_path / "data")
+    repo.set_config(remote_url=ROOT)
+    assert Repo(repo.worktree).state.config["remote"] == {"url": ROOT}
+
+    repo.set_config(remote_name="mirror", remote_url="ssh://mirror.test/data/")
+    assert Repo(repo.worktree).state.config["remote"] == [
+        {"name": "origin", "url": ROOT},
+        {"name": "mirror", "url": "ssh://mirror.test/data/"}]
+
+
+def test_a_new_name_with_a_new_url_adds_a_remote_beside_the_only_one(
+        tmp_path, remote_listing):
+    """
+    With one remote, a name it does not have and a URL it does not have describe
+    a second remote. The first remote and its sources stay as they are.
+    """
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT, filter="*.fits")
+    [origin] = Repo(repo.worktree).state.config["remote"]
+
+    repo.set_config(remote_name="mirror", remote_url="ssh://mirror.test/data/")
+    reopened = Repo(repo.worktree).state.config
+    assert reopened["remote"] == [
+        origin, {"name": "mirror", "url": "ssh://mirror.test/data/"}]
+    assert [source["remote"] for source in reopened["sources"]] == ["origin"]
+
+    # a new name with the URL the remote already has is still a rename
+    lone = Repo.init(tmp_path / "lone")
+    lone.set_config(remote_name="origin", remote_url=ROOT)
+    lone.set_config(remote_name="archive", remote_url=ROOT)
+    assert Repo(lone.worktree).state.config["remote"] == {
+        "name": "archive", "url": ROOT}
+    # and a second remote turns the single mapping into a list
+    lone.set_config(remote_name="mirror", remote_url="ssh://mirror.test/data/")
+    assert Repo(lone.worktree).state.config["remote"] == [
+        {"name": "archive", "url": ROOT},
+        {"name": "mirror", "url": "ssh://mirror.test/data/"}]
+
+
+def test_a_new_url_takes_its_own_automatic_backend(tmp_path, remote_listing):
+    """
+    hm add stores the backend it chose for the URL. A new URL gets its own
+    choice, and a backend the user chose differently is kept.
+    """
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT, filter="*.fits")
+    assert repo.state.config["remote"][0]["backend"] == "http"
+
+    repo.set_config(remote_url="ssh://lab.test/srv/data/")
+    assert Repo(repo.worktree).state.config["remote"] == [
+        {"name": "origin", "url": "ssh://lab.test/srv/data/", "backend": "ssh"}]
+
+    repo.set_config(remote_backend="sftp")
+    repo.set_config(remote_url="ssh://other.test/srv/data/")
+    assert Repo(repo.worktree).state.config["remote"] == [
+        {"name": "origin", "url": "ssh://other.test/srv/data/", "backend": "sftp"}]
 
 
 @pytest.fixture
@@ -1105,7 +1228,8 @@ def test_plan_summary_counts_cached_files_per_remote(tmp_path):
     summary = plan.summary()
     assert "origin: https://a.test/ (1 file(s))" in summary
     assert "mirror: https://b.test/ (1 file(s))" in summary
-    assert "Already in .hm/objects: 1 file(s) (no transfer)" in summary
+    assert ("1 file(s) are already in .hm/objects and are not downloaded "
+            "again") in summary
 
 
 def test_plans_reject_items_naming_unrecorded_remotes(tmp_path):
@@ -1190,9 +1314,11 @@ def test_downloads_select_the_staged_catalogue_not_the_file_on_disk(
     repo.add(ROOT, filter="*.fits")
     repo.commit("FITS files")
     repo.add(ROOT, filter="*.txt", source="notes", prefix="notes")
+    with_notes = (repo.dothm.path / "data.tsv").read_text()
+    assert "notes/notes.txt" in with_notes
     repo.restore_staged(["."])
-    # Unstaging keeps .hm/data.tsv on disk as it was, like a git working copy.
-    assert "notes/notes.txt" in (repo.dothm.path / "data.tsv").read_text()
+    # Unstaging writes the staged data.tsv; this one is edited outside hm.
+    (repo.dothm.path / "data.tsv").write_text(with_notes)
     plan = repo.plan_download(all_files=True)
     assert sorted(item.relative_path.as_posix() for item in plan.items) == [
         "M87_001.fits", "M87_002.fits"]
@@ -1439,3 +1565,20 @@ def test_cli_offers_to_sort_every_source_again(tmp_path, remote_listing,
             in result.output)
     assert _sorted_into(Repo(repo.worktree), "M87_{day:03d}.fits.tsv") == [
         "M87_001.fits", "M87_002.fits"]
+
+
+def test_cli_readding_a_source_lists_only_the_files_that_changed(
+        tmp_path, remote_listing, monkeypatch):
+    pages, _ = remote_listing
+    names = ("a.fits", "b.fits", "c.fits")
+    pages[""] = _listing(*names, sizes=dict.fromkeys(names, 4))
+    repo = Repo.init(tmp_path / "data")
+    repo.add(ROOT)
+    repo.commit("Catalogue")
+    pages[""] = _listing(*names, sizes={**dict.fromkeys(names, 4), "b.fits": 5})
+    monkeypatch.chdir(repo.worktree)
+    result = CliRunner().invoke(hallmark, ["add", ROOT])
+    assert result.exit_code == 0, result.output
+    # the scan's progress line comes first
+    assert result.output.split("Changes to be committed\n")[1].startswith(
+        "b.fits\n2 matched file(s) unchanged since the last commit\n")

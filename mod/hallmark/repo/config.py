@@ -63,7 +63,9 @@ def _update_remote_config(
         remote_auth (str, optional): Local SSH profile name. An empty string
             removes the reference; None leaves it unchanged.
         remote_backend (str, optional): Registered backend name. An empty string
-            restores automatic selection; None leaves it unchanged.
+            restores automatic selection; None leaves it unchanged, except that
+            a new ``remote_url`` replaces a backend that was the automatic
+            choice for the old URL with the one for the new URL.
         remote_backend_options (mapping, optional): Replace backend options.
             An empty mapping clears options; None leaves them unchanged.
 
@@ -92,6 +94,14 @@ def _update_remote_config(
     # if there is exactly one remote, select it for updating
     elif len(remotes) == 1:
         selected = remotes[0]
+        # a name and a URL that this remote does not have describe another remote
+        if (remote_name is not None and remote_url is not None
+                and remote_name != (selected.get("name") or "origin")
+                and selected.get("url") not in (None, remote_url)):
+            # two remotes both need a name; an unnamed only remote is "origin"
+            selected.setdefault("name", "origin")
+            selected = {"name": remote_name}
+            remotes.append(selected)
     # if there is more than one remote, select the one matching the provided name
     elif remote_name is not None:
         # find the remote with the specified name in the list of remotes
@@ -123,6 +133,12 @@ def _update_remote_config(
             if isinstance(source, dict) and source.get("remote") == previous_name:
                 source["remote"] = remote_name
     if remote_url is not None:
+        previous_url = selected.get("url")
+        # hm add stores the backend it chose for the URL; that one is not the
+        # user's choice, so a new URL takes its own
+        if (remote_backend is None and previous_url and "backend" in selected
+                and selected["backend"] == RemoteSpec.from_url(previous_url).backend):
+            selected["backend"] = RemoteSpec.from_url(remote_url).backend
         selected["url"] = remote_url
     if remote_auth == "":
         selected.pop("auth", None)
@@ -137,9 +153,10 @@ def _update_remote_config(
             remote_backend_options)
     # normalize the remotes configuration to ensure it is a list of dictionaries
     normalized = normalize_remotes(remotes)
-    # if preserve_list is True, store the normalized list;
+    # store a list if the configuration was one or now holds several remotes;
     # otherwise, store only the first entry
-    config["remote"] = (normalized if preserve_list else normalized[0])
+    config["remote"] = (
+        normalized if preserve_list or len(normalized) > 1 else normalized[0])
 
 
 def _single_data_config(config) -> Optional[dict]:
@@ -438,17 +455,20 @@ def set_config(
         repo: Repository object.
         fmt (str, optional): Filename format.
         remote_name (str, optional): Data remote name. With one remote it
-            renames it, and sources that use the old name follow; with several
+            renames it, and sources that use the old name follow, unless
+            ``remote_url`` is new as well: then it adds a remote. With several
             it selects one, or adds it when ``remote_url`` is given.
         remote_url (str, optional): Data remote URL.
         remote_auth (str, optional): Local authentication profile name. An
             empty string removes the reference; None leaves it unchanged.
         remote_backend (str, optional): Registered backend name. An empty string
-            restores automatic selection; None leaves it unchanged.
+            restores automatic selection; None leaves it unchanged, except that
+            a new ``remote_url`` replaces a backend that was the automatic
+            choice for the old URL with the one for the new URL.
         remote_backend_options (mapping, optional): Replace backend options.
             An empty mapping clears options; None leaves them unchanged.
         encoding_updates (dict, optional): Encoding values to merge into
-            the existing configuration.
+            the existing configuration. Only the field ``aspin`` takes a rule.
 
     Returns:
         dict: The updated configuration.
@@ -456,7 +476,8 @@ def set_config(
     Raises:
         ValueError: If the new filename format is incompatible with existing
             data, uses a reserved column name, or is set on a remote catalogue
-            with sources; or if a remote value is invalid.
+            with sources; if an encoding rule is for a field other than
+            ``aspin``; or if a remote value is invalid.
             ``RemoteConfigurationError``, a ``ValueError``, reports a remote URL
             with credentials, query or fragment, and an invalid profile name or
             backend.
@@ -535,6 +556,11 @@ def set_config(
             # validate that the encoding pattern is a non-empty string
             normalized_pattern = require_nonempty_string(
                 pattern, label=f"encoding for {field!r}")
+            # utils.apply_regex_replacement reads the rule of this one field
+            if normalized_field != "aspin":
+                raise ValueError(
+                    "An encoding rule works only for a field named aspin; one "
+                    f"for {normalized_field!r} would be saved and never used")
 
             # store the normalized field name and pattern in the dictionary
             normalized_encodings[normalized_field] = normalized_pattern

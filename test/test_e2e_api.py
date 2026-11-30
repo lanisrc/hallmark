@@ -209,8 +209,7 @@ def test_simulation_library(world):
     make_sims(sims_path)
     sims = identify(Repo.init(sims_path))
     config = sims.set_config(fmt="a{aspin}_i{inc}.h5",
-                             encoding_updates={"aspin": "m([0-9.]+)",
-                                               "inc": "([0-9]+)"})
+                             encoding_updates={"aspin": "m([0-9.]+)"})
     assert config["data"][0]["fmt"] == "a{aspin}_i{inc}.h5"
     frame = sims.add("a{aspin}_i{inc}.h5", encoding=True)
     spins = dict(zip(frame.path, frame.aspin))
@@ -287,7 +286,7 @@ def test_downloads(world):
     plan = survey.plan_download(all_files=True, estimated_bytes_per_second=5e6)
     assert isinstance(plan, DownloadPlan) and plan.has_changes
     assert plan.file_count == len(catalogued(survey))
-    assert plan.outdated_items == () or not plan.outdated_items
+    assert plan.stale_items == () or not plan.stale_items
     assert plan.known_bytes > 0
     assert plan.unknown_size_count >= 1 and plan.total_bytes is None
     assert plan.estimated_seconds is None
@@ -351,13 +350,11 @@ def test_reprocessed_release(world):
     assert survey.commit("Absorb the iron reprocessing")
 
     survey.checkout("iron-v1")
-    assert survey.outdated_downloads() == ([REDROCK_23040], 1)
-    plan = survey.plan_download(sources=["desi"])
-    assert [item.relative_path.as_posix() for item in plan.outdated_items] == [
-        REDROCK_23040]
-    assert approved(survey, sources=["desi"])["from_store"] == [REDROCK_23040]
+    assert survey.checkout_placed == [REDROCK_23040]
+    assert survey.stale_downloads() == ([], 0)
+    assert not survey.plan_download(sources=["desi"]).has_changes
     survey.checkout("main")
-    assert approved(survey, sources=["desi"])["from_store"] == [REDROCK_23040]
+    assert survey.checkout_placed == [REDROCK_23040]
     assert_payloads(world, survey, [REDROCK_23040])
 
     asked = []

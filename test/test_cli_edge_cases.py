@@ -88,6 +88,16 @@ def test_download_reports_existing_copied_and_unrecorded_files(monkeypatch):
     assert "Successfully downloaded 1 files" in result.output
 
 
+def test_download_names_the_next_step_last(monkeypatch):
+    _fake_download_repo(monkeypatch, _plan(), {
+        "succeeded": 1, "failed": 0, "total_bytes": 8, "errors": [], "staged": 1})
+    result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert result.output.endswith(
+        "Successfully downloaded 1 files (0.0 MB)\n"
+        "Staged SHA-1 for 1 file(s); run hm commit to record them\n")
+
+
 def test_download_lists_every_error_when_there_are_few(monkeypatch):
     _fake_download_repo(monkeypatch, _plan(2), {
         "succeeded": 1, "failed": 1, "total_bytes": 8,
@@ -243,9 +253,10 @@ def test_add_lists_ten_files_changed_upstream_and_counts_the_rest(
     monkeypatch.chdir(repo.worktree)
     result = CliRunner().invoke(hallmark, ["add", ONE])
     assert result.exit_code == 0, result.output
-    assert ("Changed upstream (12); run hm download to replace the local "
-            "copies:") in result.output
-    changed = result.output.split("replace the local copies:\n")[1]
+    hint = ("Changed upstream (12); run hm download to replace the local "
+            "copies, then hm commit:\n")
+    assert hint in result.output
+    changed = result.output.split(hint)[1]
     assert "  f09.fits\n" in changed
     assert "f10.fits" not in changed
     assert "  ... and 2 more" in changed
@@ -311,7 +322,7 @@ def test_set_config_rejects_an_encoding_without_a_field_name(tmp_path,
     monkeypatch.chdir(tmp_path / "data")
     result = CliRunner().invoke(hallmark, ["set-config", "--encoding", " =a(.*)"])
     assert result.exit_code == 1
-    assert "encoding values must use FIELD=REGEX" in result.output
+    assert "encoding values must use aspin=REGEX" in result.output
 
 
 def test_commit_with_nothing_staged_says_so(tmp_path, monkeypatch):
@@ -335,8 +346,7 @@ def test_checkout_of_the_current_branch_after_init_says_so(tmp_path, monkeypatch
 
     assert result.exit_code == 0, result.output
     assert result.output == 'Already on branch "main".\n'
-    assert Repo(tmp_path / "data").status()["staged"]["state"] == [
-        "config.yml", "data.tsv", "meta.yml"]
+    assert Repo(tmp_path / "data").status()["staged"]["state"] == []
 
 
 def test_log_prints_nothing_on_a_branch_without_commits(tmp_path, monkeypatch):

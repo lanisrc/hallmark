@@ -1,6 +1,7 @@
 """Opt-in checksums computed by the server for files without published ones."""
 
 import hashlib
+import shlex
 
 import pytest
 
@@ -79,6 +80,49 @@ def test_ssh_hashing_failures_are_capability_errors(ssh_context, monkeypatch):
     monkeypatch.setattr(ssh_module.SshBackend, "_run_ssh_command", cancelled)
     with pytest.raises(TransferCancelled):
         context.transport.server_checksums(["a.h5"], "sha256")
+
+
+def test_a_file_the_server_cannot_hash_is_named(tmp_path, monkeypatch):
+    root = tmp_path / "export"
+    root.mkdir()
+    for name in ("a.h5", "b.h5"):
+        (root / name).write_bytes(name[:1].encode())
+    monkeypatch.setattr(ssh_module.SshBackend, "prepare", lambda self: None)
+    with OperationContext(RemoteSpec.from_url(f"ssh://lab{root}/")) as context:
+        transport = context.transport
+        spawn = transport._start_process
+        command = []
+
+        def run_here(argv, **options):
+            # the command that would run on the server, run on this machine
+            return spawn(["sh", "-c", command[0] if command else argv[-1]],
+                         **options)
+
+        monkeypatch.setattr(transport, "_start_process", run_here)
+        assert transport.server_checksums(["a.h5", "b.h5"], "sha256") == {
+            "a.h5": A, "b.h5": B}
+        # sha256sum fails on the files it cannot open, and GNU xargs exits
+        # 123 with the digests of the others. BSD xargs exits 1, so a script
+        # plays that server.
+        command.append(
+            "cat >/dev/null; printf '%s  %s\\n' "
+            + " ".join(shlex.quote(word) for word in (
+                A, f"{root}/a.h5", B, f"{root}/b.h5"))
+            + "; echo 'sha256sum: gone 1.h5: No such file or directory' >&2"
+            + "; exit 123")
+        with pytest.raises(DownloadError) as error:
+            transport.server_checksums(
+                ["a.h5", "gone 1.h5", "gone 2.h5", "gone 3.h5", "b.h5",
+                 "gone 4.h5"], "sha256")
+        assert not isinstance(error.value, CapabilityError)
+        assert str(error.value) == (
+            "The server reported no checksum for 4 file(s): gone 1.h5, "
+            "gone 2.h5, gone 3.h5 and 1 more; check that the account can "
+            "read them")
+        # a server without the tool is still a capability error
+        command[:] = ["xargs -0 no-such-sum --"]
+        with pytest.raises(CapabilityError, match="SFTP-only"):
+            transport.server_checksums(["a.h5"], "sha256")
 
 
 def test_other_backends_cannot_hash_on_the_server():

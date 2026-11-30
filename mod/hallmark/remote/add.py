@@ -167,7 +167,7 @@ def _choose_remote(remotes, folder, name):
                     f"The URL is not inside remote {name!r}; choose another "
                     "--remote name to add a new remote")
             return entry, matched[1]
-        validate_source_name(name)
+        validate_source_name(name, label="Remote")
     else:
         matched = match_remote(folder, remotes)
         if matched is not None:
@@ -381,9 +381,24 @@ def _comparable(row, as_entry):
     return entry_row(row_entry(row)) if as_entry else row
 
 
+def _published_sha1_differs(before, row):
+    """
+    Return whether the server publishes a SHA-1 other than the known one.
+
+    ``row`` is a new row without a ``sha1`` of its own. The compared columns
+    miss this change for a ``file:`` entry, whose published SHA-1 is its
+    ``sha1``.
+    """
+    published, known = _digests(row).get("sha1"), _digests(before).get("sha1")
+    return bool(published and known and published != known)
+
+
 def _carry_sha1(rows, previous, worktree):
     """
     Carry each file's known SHA-1 forward while the server reports it unchanged.
+
+    A file is unchanged when its size, mtime and published checksum are, and
+    the server publishes no SHA-1 other than the known one.
 
     Args:
         rows (list[dict]): New rows; each gets its ``sha1`` when known.
@@ -391,8 +406,9 @@ def _carry_sha1(rows, previous, worktree):
         worktree (Path, optional): Worktree, to tell downloaded files.
 
     Returns:
-        list[str]: Downloaded paths the server reports changed: their row had
-        a SHA-1 or a file exists at them in the worktree.
+        list[str]: Downloaded paths the server reports changed: their TSV row
+        had a SHA-1 or a file exists at them in the worktree. A ``file:``
+        entry's SHA-1 may be the published one, so only its file counts.
     """
     old = {row["path"]: row for row in previous}
     changed = []
@@ -402,10 +418,12 @@ def _carry_sha1(rows, previous, worktree):
         if before is None:
             continue
         as_entry = SECTION in before or SECTION in row
-        if _same_file(_comparable(before, as_entry), _comparable(row, as_entry)):
+        if (_same_file(_comparable(before, as_entry), _comparable(row, as_entry))
+                and not _published_sha1_differs(before, row)):
             if cell_text(before.get("sha1")):
                 row["sha1"] = cell_text(before["sha1"])
-        elif cell_text(before.get("sha1")) or _exists_in(worktree, row["path"]):
+        elif ((cell_text(before.get("sha1")) and SECTION not in before)
+              or _exists_in(worktree, row["path"])):
             changed.append(row["path"])
     return sorted(changed)
 
@@ -728,9 +746,12 @@ def add_remote(repo, value, *, fmt=None, filter=None, auth=None, backend=None,
         ``attrs["removed"]`` lists catalogued paths that the server no longer
         has and that were removed, ``attrs["kept_missing"]`` those that were
         kept, ``attrs["changed"]`` downloaded paths whose file it reports
-        changed, ``attrs["skipped"]`` the :class:`PathClash` of each path
-        left out, and ``attrs["case_clashes"]`` groups of catalogue paths
-        that differ only in letter case.
+        changed, ``attrs["unverified"]`` paths with neither a published
+        checksum nor a known SHA-1, so that the catalogue has nothing to
+        check their download against, ``attrs["skipped"]`` the
+        :class:`PathClash` of each path left out, and
+        ``attrs["case_clashes"]`` groups of catalogue paths that differ only
+        in letter case.
 
     Raises:
         ValueError: If an option, the URL, a filter or a format is invalid,
@@ -891,6 +912,8 @@ def add_remote(repo, value, *, fmt=None, filter=None, auth=None, backend=None,
     result.attrs["removed"] = missing if prune else []
     result.attrs["kept_missing"] = missing if not prune else []
     result.attrs["changed"] = changed
+    result.attrs["unverified"] = sorted(
+        row["path"] for row in rows if not _digests(row))
     result.attrs["case_clashes"] = _case_clashes(
         [row["path"] for row in rows], [row["path"] for row in others])
     return result

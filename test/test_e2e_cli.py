@@ -224,9 +224,11 @@ def test_simulation_library(world):
     run(world, "init", "sims", cwd=work(world))
     identify(world, sims)
     refused(world, sims, "set-config", "--encoding", "aspin",
-            phrase="FIELD=REGEX")
+            phrase="aspin=REGEX")
+    refused(world, sims, "set-config", "--encoding", "inc=([0-9]+)",
+            phrase="only for a field named aspin")
     run(world, "set-config", "--fmt", "a{aspin}_i{inc}.h5",
-        "--encoding", "aspin=m([0-9.]+)", "--encoding", "inc=([0-9]+)", cwd=sims)
+        "--encoding", "aspin=m([0-9.]+)", cwd=sims)
     run(world, "add", "--regex", "a{aspin}_i{inc}.h5", cwd=sims)
     spins = {row["path"]: float(row["aspin"]) for row in table(sims, "data.tsv")}
     assert spins == {"a0_i30.h5": 0, "a0.5_i30.h5": 0.5, "am0.5_i30.h5": -0.5,
@@ -411,20 +413,20 @@ def test_reprocessed_release(world):
     assert "modified:   " + REDROCK_23040 in run(world, "status", cwd=survey).stdout
 
     replaced = run(world, "download", "--source", "desi", cwd=survey, input="y\n")
-    assert "Replaced 1 outdated" in replaced.text
+    assert "Replaced 1 stale" in replaced.text
     assert_payloads(world, survey, [REDROCK_23040,
                                     "230/23042/redrock-main-dark-23042.fits"])
     run(world, "commit", "-m", "Absorb the iron reprocessing", cwd=survey)
+    # Downloading before the commit puts the refresh and the SHA-1s in one.
+    assert "Changes to be committed" not in run(world, "status", cwd=survey).stdout
 
     switched = run(world, "checkout", "iron-v1", cwd=survey)
-    assert "Outdated downloads: 1 file(s)" in switched.text
-    assert "Outdated downloads" in run(world, "status", cwd=survey).stdout
-    placed = run(world, "download", "--source", "desi", cwd=survey, input="y\n")
-    assert "from .hm/objects" in placed.text
+    assert "Placed 1 file(s) from .hm/objects" in switched.text
+    assert "Stale downloads" not in switched.text
+    assert "Stale downloads" not in run(world, "status", cwd=survey).stdout
     assert (survey / REDROCK_23040).read_bytes() != world.payloads()[REDROCK_23040]
-    assert "Outdated downloads: 1 file(s)" in run(world, "checkout", "main",
-                                                  cwd=survey).text
-    run(world, "download", "--source", "desi", cwd=survey, input="y\n")
+    assert "Placed 1 file(s) from .hm/objects" in run(world, "checkout", "main",
+                                                      cwd=survey).text
     assert_payloads(world, survey, [REDROCK_23040])
 
     resorted = run(world, "add", world.desi_url, "--source", "desi",

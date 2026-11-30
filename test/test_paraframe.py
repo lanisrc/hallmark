@@ -106,6 +106,30 @@ def test_filter_skips_missing_values_in_a_nullable_column():
     assert pf(a=1)["path"].tolist() == ["p1"]
 
 
+def test_filter_number_finds_zero_padded_text(tmp_path):
+    # one zero-padded name keeps the whole column as text
+    for name in ("obs_095.fits", "obs_100.fits", "obs_101.fits"):
+        (tmp_path / name).write_text("x")
+    pf = ParaFrame.parse("obs_{doy:d}.fits", base_path=tmp_path)
+    assert pf.doy.tolist() == ["095", "100", "101"]
+
+    assert pf(doy=100)["path"].tolist() == ["obs_100.fits"]
+    assert pf(doy=95)["path"].tolist() == ["obs_095.fits"]
+    assert pf(doy=[95, 101])["path"].tolist() == ["obs_095.fits", "obs_101.fits"]
+    # text is still compared as text
+    assert pf(doy="095")["path"].tolist() == ["obs_095.fits"]
+    assert pf(doy="95").empty
+
+
+def test_filter_number_matches_only_text_that_reads_as_it():
+    pf = ParaFrame({"path": ["p0", "p1", "p2", "p3", "p4"],
+                    "kind": ["7", "seven", "", "nan", "1"]})
+
+    assert pf(kind=7)["path"].tolist() == ["p0"]
+    assert pf(kind=float("nan")).empty
+    assert pf(kind=True).empty
+
+
 ### metadata tests ###
 
 @pytest.mark.parametrize("operation,paths,keeps_unmatched", [
