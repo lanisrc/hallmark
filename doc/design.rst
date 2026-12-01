@@ -53,7 +53,8 @@ It has four architecture components with different responsibilities:
     ``commit`` copies local files in and ``checkout`` copies them out as
     writable files;
     downloads are published there and hard-linked into the ``Worktree``,
-    read-only.
+    read-only. On Windows, or when a hard link cannot be created (for
+    example across filesystems), Hallmark writes a verified, writable copy.
 
 The data flow can be summarized as::
 

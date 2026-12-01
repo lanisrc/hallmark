@@ -618,6 +618,7 @@ def two_versions_on_two_branches(repo, server, monkeypatch, version_two, *,
 
 
 @pytest.mark.parametrize("version_two, linked", [
+    (b"BRAVO", False),
     (b"BRAVO", True),  # same size: the link to v2's object tells
     (b"bravo, revised", False),  # copies: the size tells
 ])
@@ -639,6 +640,7 @@ def test_a_checkout_places_the_versions_in_the_store(
         assert result.output == (f'Switched to branch "{branch}".\n'
                                  "Placed 1 file(s) from .hm/objects\n")
         assert fetched == [] and path.read_bytes() == content
+        assert repo.objects.object_path(sha1(version_two)).read_bytes() == version_two
         status = Repo(repo.worktree).status()
         assert (status["stale"], status["untracked"]) == ([], [])
         assert status["worktree"] == {"modified": [], "deleted": []}

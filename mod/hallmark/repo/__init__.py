@@ -909,7 +909,7 @@ class Repo:
                 stored += 1
         return sorted(stale), stored
 
-    def _stale_rows(self, downloads) -> list[tuple[dict, Path]]:
+    def _stale_rows(self, downloads, check_copies=False) -> list[tuple[dict, Path]]:
         """
         Used by _stale_downloads and _place_stored_downloads.
         Return the rows, with their paths, that _stale_downloads calls stale.
@@ -929,6 +929,12 @@ class Repo:
             if not size.isdecimal() or int(size) == info.st_size:
                 # At the same size, only a link to another object tells.
                 if info.st_nlink < 2:
+                    if check_copies:
+                        try:
+                            if self.checksum(destination) != sha1:
+                                found.append((row, destination))
+                        except OSError:
+                            pass
                     continue
                 if stored_inodes is None:
                     stored_inodes = self.objects.by_inode()
@@ -956,7 +962,8 @@ class Repo:
         if self.worktree is None or not is_remote_catalog(self.state):
             return []
         placed, stored_inodes, listings = [], None, {}
-        for row, destination in self._stale_rows(self._downloaded_rows(self.state)):
+        downloads = self._downloaded_rows(self.state)
+        for row, destination in self._stale_rows(downloads, check_copies=True):
             sha1 = row["sha1"]
             try:
                 info = os.lstat(destination)
