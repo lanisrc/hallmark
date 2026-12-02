@@ -661,10 +661,6 @@ def detect(ctx, remote, filters, add_fmts):
     Optionally, the detected filename formats can be immediately added to the catalog
     with the --add flag.
     Filters are used to select specific remote paths by glob patterns.
-
-    Raises:
-        ClickException: If the remote is not configured or the URL is not inside a
-        configured remote.
     """
     # get the list of configured remotes from this repository's configuration
     remotes = normalize_remotes(_current_repo(ctx).state.config.get("remote"))
@@ -724,21 +720,14 @@ def detect(ctx, remote, filters, add_fmts):
 
 
 @hallmark.command(short_help="Unstage paths without changing your files.")
-@click.option("--staged", is_flag=True)
+@click.option("--staged", is_flag=True,
+              help="Unstage the paths. Required for now.")
 @click.argument("paths", nargs=-1)
 @_pass_repo
 def restore(repo, staged, paths):
     """
     Restore staged files to their state in the HEAD commit.
     Only supports restoring staged files for now, will add other support later.
-
-    Args:
-        repo: Repository instance.
-        staged: Boolean flag indicating if the restore is for staged files.
-        paths: List of file paths to restore.
-
-    Raises:
-        ClickException: If the --staged flag is not provided or no paths are specified.
     """
     if not staged:
         raise ClickException(
