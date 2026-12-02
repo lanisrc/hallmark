@@ -343,6 +343,10 @@ def _checkout(repo, target_branch):
             raise CheckoutError(
                 f'branch "{target_branch}" is already checked out at '
                 f'"{holder}"')
+        target_commit = repo.dothm.heads[target_branch].commit
+        if current_branch(repo) is None and target_commit == repo.dothm.head.commit:
+            repo.dothm.git.checkout(target_branch)
+            return True
     target_state = _load_revision_state(repo, resolved_target)
     if is_remote_catalog(repo.state) or is_remote_catalog(target_state):
         if any(not state.data.empty and not is_remote_catalog(state)

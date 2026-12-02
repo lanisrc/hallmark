@@ -1286,6 +1286,31 @@ def test_commit_refuses_while_detached(tmp_path):
         "Expected no commit to be created while detached."
 
 
+def test_checkout_from_a_detached_commit_to_a_new_branch_keeps_staged_changes(
+        tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "run_1.h5").write_text("one\n", encoding="utf-8")
+    repo.add("run_{n}.h5")
+    repo.commit("First")
+    first = repo.dothm.head.commit.hexsha
+    (repo.worktree / "run_2.h5").write_text("two\n", encoding="utf-8")
+    repo.add("run_{n}.h5")
+    repo.commit("Second")
+    repo.checkout(first)
+    (repo.worktree / "run_3.h5").write_text("three\n", encoding="utf-8")
+    repo.add("run_{n}.h5")
+    repo.create_branch("rescue")
+
+    assert repo.checkout("rescue") is True
+
+    assert repo.status()["branch"] == "rescue"
+    assert repo.status()["staged"]["added"] == ["run_3.h5"]
+    assert repo.commit("Third") is True
+    assert repo.dothm.heads["rescue"].commit.message.strip() == "Third"
+    assert sorted(repo.state.data["path"]) == ["run_1.h5", "run_3.h5"]
+    assert (repo.worktree / "run_3.h5").read_text(encoding="utf-8") == "three\n"
+
+
 def test_checkout_checks_target_objects_before_switching_branch(tmp_path):
     """
     Test that the Repo.checkout() method checks for the existence of target objects
