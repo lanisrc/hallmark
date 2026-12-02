@@ -280,6 +280,67 @@ def test_clone_copy_failure_removes_destination(clone_source, tmp_path, monkeypa
     assert calls == []
 
 
+@pytest.mark.parametrize('cli', [False, True])
+def test_clone_into_an_empty_folder(clone_source, tmp_path, monkeypatch, cli):
+    source, calls, _ = clone_source
+    target = tmp_path / 'copy'
+    target.mkdir()
+    inode = target.stat().st_ino
+    if cli:
+        monkeypatch.chdir(target)
+        result = CliRunner().invoke(
+            hallmark, ['clone', str(source.dothm.path), '.', '--no-download'])
+        assert result.exit_code == 0, result.output
+    else:
+        Repo.clone(str(source.dothm.path), target, download=False)
+    assert target.stat().st_ino == inode
+    assert sorted(path.name for path in target.iterdir()) == ['.hm']
+    assert Repo(target).state.data['path'].tolist() == ['item1.txt']
+    assert calls == []
+
+
+def test_clone_copy_failure_empties_a_folder_that_was_already_there(
+        clone_source, tmp_path, monkeypatch):
+    source, calls, _ = clone_source
+    target = tmp_path / 'copy'
+    target.mkdir()
+    inode = target.stat().st_ino
+
+    def fail_copy(staged, destination, **kwargs):
+        (destination / 'partial').write_text('incomplete')
+        (destination / '.hm').mkdir()
+        (destination / '.hm' / 'config.yml').write_text('incomplete')
+        raise OSError('Copy failed')
+
+    monkeypatch.setattr('hallmark.remote.clone.copytree', fail_copy)
+    with pytest.raises(OSError, match='Copy failed'):
+        Repo.clone(str(source.dothm.path), target, download=False)
+    assert target.stat().st_ino == inode
+    assert list(target.iterdir()) == []
+    assert calls == []
+
+
+def test_clone_refuses_a_folder_filled_during_source_read(
+        clone_source, tmp_path, monkeypatch):
+    source, calls, _ = clone_source
+    target = tmp_path / 'copy'
+    target.mkdir()
+    from hallmark.repo.dothm import Dothm
+    original_clone = Dothm.clone
+
+    def clone(*args, **kwargs):
+        catalog = original_clone(*args, **kwargs)
+        (target / 'keep').write_text('keep')
+        return catalog
+
+    monkeypatch.setattr(Dothm, 'clone', clone)
+    with pytest.raises(DestinationExistsError):
+        Repo.clone(str(source.dothm.path), target, download=False)
+    assert sorted(path.name for path in target.iterdir()) == ['keep']
+    assert (target / 'keep').read_text() == 'keep'
+    assert calls == []
+
+
 def test_clone_preserves_destination_created_during_source_read(
         clone_source, tmp_path, monkeypatch):
     source, calls, _ = clone_source

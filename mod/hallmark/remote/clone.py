@@ -191,16 +191,23 @@ def _clone_git(cls, url, destination, display_path, auth):
     return cls(destination)
 
 
+def _is_empty_folder(path):
+    if path.is_symlink() or not path.is_dir():
+        return False
+    return not any(path.iterdir())
+
+
 def clone_catalog(cls, url, path, *, auth=None, source_type="auto"):
     """
     Clone an existing Git catalog or published HTTP/SFTP catalog snapshot.
 
     Source URLs holding a password, an HTTP(S) username or token, a query
-    string or a fragment, and existing destinations are rejected before
-    source access. An incomplete destination created by this call is removed
-    on failure. Local-file catalogs without a data server are rejected
-    before destination creation. Dataset discovery belongs to
-    ``Repo.add(URL)``.
+    string or a fragment, and existing destinations other than an empty
+    folder are rejected before source access. An incomplete destination
+    created by this call is removed on failure; an empty folder that was
+    already there is emptied again. Local-file catalogs without a data
+    server are rejected before destination creation. Dataset discovery
+    belongs to ``Repo.add(URL)``.
 
     Args:
         cls: Repository class used to initialize or open the result.
@@ -213,7 +220,8 @@ def clone_catalog(cls, url, path, *, auth=None, source_type="auto"):
         Repo: Repository containing complete catalog metadata without payloads.
 
     Raises:
-        DestinationExistsError: If the destination already exists.
+        DestinationExistsError: If the destination already exists and is
+            not an empty folder.
         CloneError: If a requested catalog is missing, invalid or
             unreadable, or it tracks local files without a data server.
         RemoteConfigurationError: If the source URL is unsupported or could
@@ -229,7 +237,8 @@ def clone_catalog(cls, url, path, *, auth=None, source_type="auto"):
     else:
         reject_url_credentials(str(url))
     destination = Path(path).expanduser().absolute()
-    if destination.exists() or destination.is_symlink():
+    reuse = _is_empty_folder(destination)
+    if not reuse and (destination.exists() or destination.is_symlink()):
         raise DestinationExistsError(
             f"fatal: destination path '{path}' already exists and is not empty.")
     with TemporaryDirectory(prefix="hallmark-clone-") as temporary:
@@ -250,14 +259,23 @@ def clone_catalog(cls, url, path, *, auth=None, source_type="auto"):
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
             destination.mkdir()
+            reuse = False
         except FileExistsError as exc:
-            raise DestinationExistsError(
-                f"Destination already exists: {path}") from exc
+            if not reuse or not _is_empty_folder(destination):
+                raise DestinationExistsError(
+                    f"Destination already exists: {path}") from exc
         try:
             copytree(staged, destination, dirs_exist_ok=True, symlinks=True)
             return cls(destination)
         except BaseException:
-            rmtree(destination, ignore_errors=True)
+            if reuse:
+                for child in destination.iterdir():
+                    if child.is_dir() and not child.is_symlink():
+                        rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink()
+            else:
+                rmtree(destination, ignore_errors=True)
             raise
 
 
