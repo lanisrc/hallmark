@@ -237,7 +237,12 @@ class Dothm(Repo):
             dothm.write_yaml({}, "meta")
             dothm.write_tsv(State().data, "data")
             dothm.index.add(["README.md", "config.yml", "meta.yml", "data.tsv"])
-            dothm.index.commit("Initial commit: local `.hm` repository")
+            author, committer = dothm.commit_actors()
+            if author.name is None or author.email is None:
+                author = Actor("hallmark", "hallmark@example.invalid")
+                committer = author
+            dothm.index.commit("Initial commit: local `.hm` repository",
+                               author=author, committer=committer)
 
         return dothm
 

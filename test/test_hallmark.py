@@ -960,6 +960,29 @@ def test_set_identity_stores_the_author_for_this_repository_only(
         f"Expected the commit to be signed with it, got {author}"
 
 
+def test_init_without_an_identity_uses_a_neutral_author(
+        tmp_path, without_configured_identity):
+    repo = Repo.init(tmp_path / "repo")
+
+    commit = repo.dothm.head.commit
+    assert (commit.author.name, commit.author.email) == (
+        "hallmark", "hallmark@example.invalid")
+    assert (commit.committer.name, commit.committer.email) == (
+        "hallmark", "hallmark@example.invalid")
+
+
+def test_init_with_an_identity_uses_it(tmp_path, without_configured_identity):
+    (without_configured_identity / ".gitconfig").write_text(
+        "[user]\n\tname = Ada\n\temail = ada@example.org\n", encoding="utf-8")
+
+    repo = Repo.init(tmp_path / "repo")
+
+    commit = repo.dothm.head.commit
+    assert (commit.author.name, commit.author.email) == ("Ada", "ada@example.org")
+    assert (commit.committer.name, commit.committer.email) == (
+        "Ada", "ada@example.org")
+
+
 def test_commit_requires_both_a_name_and_an_email(
         tmp_path, without_configured_identity):
     """
