@@ -364,6 +364,33 @@ def test_cli_asks_whether_to_resort_for_a_new_fmt(tmp_path, monkeypatch,
     assert repo.dothm.read_tsv("notes.{ext}.tsv")["path"].tolist() == ["notes.txt"]
 
 
+@pytest.mark.parametrize("flag, sorted_again", [
+    ("--resort", ["M87_001.fits", "M87_002.fits"]),
+    ("--resort-all", ["M87_001.fits", "M87_002.fits"]),
+    ("--keep-sorted", []),
+])
+def test_cli_flags_answer_the_resort_question(tmp_path, monkeypatch,
+                                              remote_listing, flag, sorted_again):
+    repo = Repo.init(tmp_path / "data")
+    repo.add("https://example.test/data/{src}_{day:03d}.fits")
+    monkeypatch.chdir(repo.worktree)
+    result = CliRunner().invoke(hallmark, [
+        "add", "https://example.test/data/", "--fmt", "M87_{day:03d}.fits", flag])
+    assert result.exit_code == 0, result.output
+    assert "already sorted" not in result.output
+    repo = Repo(repo.worktree)
+    assert repo.dothm.read_tsv(
+        "M87_{day:03d}.fits.tsv")["path"].tolist() == sorted_again
+
+
+def test_cli_resort_flag_needs_a_remote_url(tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path / "data")
+    monkeypatch.chdir(repo.worktree)
+    result = CliRunner().invoke(hallmark, ["add", "a{x}.h5", "--keep-sorted"])
+    assert result.exit_code == 1, result.output
+    assert "Remote options require a remote URL" in result.output
+
+
 @pytest.mark.parametrize("options", ["[]\n", "scalar\n", "options: [\n"])
 def test_add_cli_rejects_invalid_backend_options_before_access(
         monkeypatch, tmp_path, options):

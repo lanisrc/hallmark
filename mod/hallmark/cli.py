@@ -497,10 +497,18 @@ def _ask_about_duplicates(duplicates):
 @click.option("--prune/--keep-missing", default=None,
               help="Remove catalogued files gone from the server, or keep "
                    "them. Without either, add asks.")
+@click.option("--resort", "resort", flag_value="source",
+              help="With a new fmt, sort this source's sorted files again.")
+@click.option("--resort-all", "resort", flag_value="all",
+              help="With a new fmt, sort every source's sorted files again.")
+@click.option("--keep-sorted", "resort", flag_value="unsorted",
+              help="With a new fmt, only sort the unsorted files. Without "
+                   "one of these three, add asks.")
 @click.argument("inputs", nargs=-1, required=True)
 @_pass_repo
 def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_fmts,
-        remote_name, source, prefix, server_checksum, skip_duplicates, prune):
+        remote_name, source, prefix, server_checksum, skip_duplicates, prune,
+        resort):
     """Add files to the hallmark index.
 
     A remote URL or URL pattern stages a catalog without downloading files
@@ -509,8 +517,9 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
     format's files are rows of its own TSV, and files no format matches are
     listed as file entries in config.yml. A new format applies to the whole
     catalog; when files are already sorted, add asks whether to sort them
-    again. A scan that fails or matches no files keeps the previously staged
-    catalog.
+    again (--resort, or --resort-all for every source) or leave them
+    (--keep-sorted). A scan that fails or matches no files keeps the
+    previously staged catalog.
 
     Each remote selection is a source of the catalog. Adding the same URL and
     filters again updates its source: new files are added, and add asks
@@ -548,7 +557,7 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
                           remote=remote_name, source=source, prefix=prefix,
                           server_checksum=server_checksum,
                           on_duplicate="skip" if skip_duplicates else None,
-                          prune=prune)
+                          prune=prune, resort=resort)
     if len(inputs) != 1 and any(value is not None for value in remote_options.values()):
         raise ClickException("Remote add accepts one URL at a time")
     # attempt to add the specified files to the hallmark index, handling any errors
@@ -561,9 +570,11 @@ def add(repo, encoding, inputs, auth, backend, backend_options, filters, remote_
                     remote_options["on_duplicate"] = _ask_about_duplicates
                 if remote and prune is None:
                     remote_options["prune"] = _ask_about_missing
+                if resort is None:
+                    remote_options["resort"] = _ask_about_resort
                 try:
                     pf = repo.add(inputs[0], encoding, progress=True,
-                                  **remote_options, resort=_ask_about_resort)
+                                  **remote_options)
                 except AccessRefused as exc:
                     # Without --auth, the remote's configured profile was used.
                     hint = _refusal_hint(

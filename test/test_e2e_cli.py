@@ -503,6 +503,39 @@ def test_collaborators(world):
         assert_sound(base / name)
 
 
+def test_sorting_flags(world):
+    sorting = work(world) / "sorting"
+    filters = ("--filter", "**/*.fits", "--filter", "**/*.csv")
+    run(world, "init", "sorting", cwd=work(world))
+    run(world, "add", world.desi_url, "--fmt", f"{SPECTRA_FMT}=spectra", *filters,
+        cwd=sorting)
+    spectra = {row["path"] for row in table(sorting, "spectra.tsv")}
+    redrock = {path for path in spectra if "/redrock-" in path}
+    assert redrock and spectra - redrock
+    assert not (sorting / ".hm" / "exposures.tsv").exists()
+
+    kept = run(world, "add", world.desi_url, "--fmt", f"{EXPOSURES_FMT}=exposures",
+               *filters, "--keep-sorted", cwd=sorting)
+    assert "already sorted" not in kept.text
+    assert {row["path"] for row in table(sorting, "spectra.tsv")} == spectra
+    assert table(sorting, "exposures.tsv")
+
+    fmt = "{group:d}/{pixel:d}/redrock-main-dark-{hpx:d}.fits"
+    again = run(world, "add", world.desi_url, "--fmt", f"{fmt}=redrock", *filters,
+                "--resort", cwd=sorting)
+    assert "already sorted" not in again.text
+    assert {row["path"] for row in table(sorting, "redrock.tsv")} == redrock
+    assert {row["path"] for row in table(sorting, "spectra.tsv")} == spectra - redrock
+
+    fmt = "{group:d}/{pixel:d}/qso_mgii-main-dark-{hpx:d}.fits"
+    every = run(world, "add", world.desi_url, "--fmt", f"{fmt}=qso", *filters,
+                "--resort-all", cwd=sorting)
+    assert "already sorted" not in every.text
+    assert {row["path"] for row in table(sorting, "qso.tsv")} == spectra - redrock
+    assert table(sorting, "spectra.tsv") == []
+    assert_sound(sorting)
+
+
 def test_every_cli_option_is_used(world):
     used, succeeded = cli_hits(world.hm.calls, hm_group)
     required = cli_requirements(hm_group)
