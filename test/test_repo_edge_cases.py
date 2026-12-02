@@ -14,7 +14,8 @@ from git.cmd import Git
 from git.exc import GitCommandError
 
 from hallmark import Repo
-from hallmark.error import CheckoutError, CloneError, DothmError
+from hallmark.error import (
+    CheckoutError, CloneError, DestinationExistsError, DothmError)
 from hallmark.repo import branches
 from hallmark.repo.branches import checkout_folders
 from hallmark.repo.changes import (
@@ -1111,6 +1112,36 @@ def test_add_worktree_for_an_existing_worktree_changes_nothing(tmp_path):
 
     assert linked_file.read_text(
         encoding="utf-8") == "edited in the linked worktree\n"
+
+
+def test_add_worktree_refuses_a_folder_holding_another_branch(tmp_path):
+    repo = _two_branch_repo(tmp_path)
+    repo.add_worktree("experiment")
+
+    with pytest.raises(DestinationExistsError, match="not a worktree of branch"):
+        repo.add_worktree("other", tmp_path / "experiment")
+
+    assert "other" not in repo.branches()["names"]
+
+
+def test_add_worktree_refuses_a_folder_holding_another_repository(tmp_path):
+    repo = _two_branch_repo(tmp_path)
+    Repo.init(tmp_path / "unrelated")
+
+    with pytest.raises(DestinationExistsError, match="not a worktree of branch"):
+        repo.add_worktree("other", tmp_path / "unrelated")
+
+    assert "other" not in repo.branches()["names"]
+
+
+def test_worktrees_report_a_branch_name_with_a_slash_in_full(tmp_path):
+    repo = _two_branch_repo(tmp_path)
+    repo.create_branch("feature/x")
+    repo.add_worktree("feature/x", tmp_path / "linked")
+
+    assert repo.add_worktree("feature/x", tmp_path / "linked") is True
+    assert "feature/x" in [
+        entry["branch"] for entry in branches.list_worktrees(repo)]
 
 
 def test_add_worktree_leaves_a_file_deleted_from_a_complete_worktree(tmp_path):

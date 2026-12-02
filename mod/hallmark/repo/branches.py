@@ -809,7 +809,7 @@ def list_worktrees(repo):
             entry["path"] = (dothm_path.parent
                              if dothm_path.name == ".hm" else None)
         elif keyword == "branch":
-            entry["branch"] = value.rpartition("/")[2] or None
+            entry["branch"] = value.removeprefix("refs/heads/") or None
 
     flush()
 
@@ -871,6 +871,12 @@ def add_worktree(repo, target_branch, path=None):
     if target_dothm.exists():
         if marker.exists():
             _finish_worktree(repo, target, target_branch)
+            return True
+        holder = _worktree_holding_branch(repo, target_branch, include_current=True)
+        if holder is None or Path(holder).resolve() != target:
+            raise DestinationExistsError(
+                f'worktree destination "{target}" already holds a Hallmark '
+                f'repository that is not a worktree of branch "{target_branch}"')
         return True
     # a folder that is empty, or holds only the marker, is used as it is
     if target.exists() and (not target.is_dir() or any(
