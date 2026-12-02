@@ -8,6 +8,29 @@ license = "Apache-2.0"
 description = "Reproducibility is the hallmark of the scientific method"
 readme = "README.rst"
 requires-python = ">=3.9"
+keywords = [
+    "astronomy",
+    "catalog",
+    "data management",
+    "metadata",
+    "reproducibility",
+    "version control",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Astronomy",
+]
 
 dependencies =[
     "click>=8.1",
@@ -25,12 +48,13 @@ authors = [
     {name = "Nayera Abdessalam"},
     {name = "Hayden Marchinek"},
     {name = "Rohin Sant"},
-    {name = "Ram Adithya"},
+    {name = "Ram Adithya Muthukumarasamy"},
     {name = "Hayden Foote"},
     {name = "Samuel Jacobs"},
     {name = "Yaqing Su"},
     {name = "Tianrui (Dennis) Wu"},
-    {name = "Arshia Akhtarkavan"}
+    {name = "Arshia Akhtarkavan"},
+    {name = "Thea McKenna"}
 ]
 
 [project.optional-dependencies]
