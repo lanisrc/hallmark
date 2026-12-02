@@ -84,6 +84,18 @@ def test_download_refuses_a_path_outside_the_worktree(download_repo):
     assert calls == []
 
 
+@pytest.mark.parametrize('output', ['.hm', '.hm/objects', '.hm/new'])
+def test_download_refuses_an_output_folder_inside_dothm(download_repo, output):
+    repo, calls, _, _ = download_repo
+    before = sorted(path.name for path in repo.dothm.path.iterdir())
+    result = CliRunner().invoke(
+        hallmark, ['download', '--all', '--output', output], input='y\n')
+    assert result.exit_code == 1, result.output
+    assert 'Download output cannot be inside .hm' in result.output
+    assert calls == []
+    assert sorted(path.name for path in repo.dothm.path.iterdir()) == before
+
+
 @pytest.mark.parametrize('dry_run', [False, True])
 def test_unknown_paths_stop_the_whole_download(download_repo, dry_run):
     repo, calls, _, _ = download_repo

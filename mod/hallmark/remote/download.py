@@ -1013,6 +1013,12 @@ def plan_download(
     output_root = Path(output_path).expanduser().resolve()
     if output_root.exists() and not output_root.is_dir():
         raise DownloadError(f"Download output is not a directory: {output_root}")
+    dothm = getattr(repo, "dothm", None)
+    if dothm is not None:
+        dothm_path = Path(dothm.path).resolve()
+        if output_root == dothm_path or dothm_path in output_root.parents:
+            raise DownloadError(
+                f"Download output cannot be inside .hm: {output_root}")
     if isinstance(file_paths, (str, Path)):
         file_paths = (str(file_paths),)
     if isinstance(tsv_names, str):
