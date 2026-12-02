@@ -72,10 +72,15 @@ transfers files only after approval::
 
     hm init campus
     cd campus
+    hm config user.name 'Your Name'
+    hm config user.email 'you@example.org'
     hm add 'ssh://campus/srv/export/' --filter '**/*.h5'
     hm commit -m 'Add remote data'
     hm download --all --dry-run
     hm download --all
+
+``hm config`` names the author of commits in this repository. It is only
+needed when Git has no name and email set on the machine.
 
 ``hm`` is the CLI command; ``hallmark`` remains an alias.
 For a private server, |hallmark|_ uses OpenSSH 8.0 or newer with a trusted

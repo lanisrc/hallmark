@@ -14,6 +14,12 @@ She initializes that directory as a |hallmark|_ worktree::
     hm init obs
     cd obs
 
+If Git has no name and email set on her machine, she names the author of
+her commits in this repository::
+
+    hm config user.name "Alice"
+    hm config user.email "alice@example.org"
+
 She adds the files using a python format-string pattern::
 
     hm add "{site}/{year:d}/{day:d}.fits"
