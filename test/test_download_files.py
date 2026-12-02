@@ -56,6 +56,34 @@ def test_download_folder_includes_subfolders(download_repo, folder):
     assert not (repo.worktree / 'M870').exists()
 
 
+@pytest.mark.parametrize('typed, expected', [
+    ('a.txt', ['M87/a.txt']),
+    ('nested', ['M87/nested/b.txt']),
+    ('nested/', ['M87/nested/b.txt']),
+    ('.', ['M87/a.txt', 'M87/nested/b.txt']),
+    ('../SgrA/c.txt', ['SgrA/c.txt']),
+])
+def test_download_paths_are_read_from_the_current_folder(
+        download_repo, monkeypatch, typed, expected):
+    repo, calls, payloads, _ = download_repo
+    (repo.worktree / 'M87').mkdir()
+    monkeypatch.chdir(repo.worktree / 'M87')
+    result = CliRunner().invoke(hallmark, ['download', typed], input='y\n')
+    assert result.exit_code == 0, result.output
+    assert sorted(calls) == ['https://download.test/data/' + path
+                             for path in expected]
+    for path in expected:
+        assert (repo.worktree / path).read_bytes() == payloads[path]
+
+
+def test_download_refuses_a_path_outside_the_worktree(download_repo):
+    repo, calls, _, _ = download_repo
+    result = CliRunner().invoke(hallmark, ['download', '../other.txt'])
+    assert result.exit_code == 1, result.output
+    assert 'download path is outside the worktree' in result.output
+    assert calls == []
+
+
 @pytest.mark.parametrize('dry_run', [False, True])
 def test_unknown_paths_stop_the_whole_download(download_repo, dry_run):
     repo, calls, _, _ = download_repo

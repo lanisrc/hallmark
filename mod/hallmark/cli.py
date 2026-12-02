@@ -15,6 +15,7 @@
 """Hallmark CLI entrypoint and command wiring."""
 
 import functools
+import os
 import shlex
 import sys
 from contextlib import contextmanager
@@ -32,6 +33,7 @@ from .fmt_detection import detect_fmt
 from .remote.download import DownloadError
 from .remote.discovery import discover_remote_files, path_matches
 from .remote.sources import SourceSpec
+from .repo.changes import working_directory_for_repo
 from .repo.config import normalize_remotes
 from .repo.history import load_head_state
 from .repo.manifest import file_versions_by_path
@@ -1068,6 +1070,20 @@ def download(repo, files, tsv_names, download_all, filters, fmt, remote_name,
             "Provide file paths, --tsv, --all, --source, --filter, or --fmt")
     if repo.worktree is None and output is None:
         raise ClickException("--output is required when downloading from a bare repo")
+    if repo.worktree is not None:
+        root = Path(repo.worktree).resolve()
+        folder = working_directory_for_repo(repo)
+        paths = []
+        for value in files:
+            path = Path(os.path.normpath(folder / value))
+            if not path.is_relative_to(root):
+                raise ClickException(
+                    f"download path is outside the worktree: {value!r}")
+            relative = path.relative_to(root).as_posix()
+            if value.endswith("/"):
+                relative += "/"
+            paths.append(relative)
+        files = tuple(paths)
     with _translate_cli_errors(DownloadError, ValueError):
         plan = repo.plan_download(
             output, file_paths=files, tsv_names=tsv_names, all_files=download_all,
