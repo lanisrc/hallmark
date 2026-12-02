@@ -555,6 +555,16 @@ def set_config(
             # validate that the encoding pattern is a non-empty string
             normalized_pattern = require_nonempty_string(
                 pattern, label=f"encoding for {field!r}")
+            try:
+                groups = re.compile(normalized_pattern).groups
+            except re.error as exc:
+                raise ValueError(
+                    f"encoding for {normalized_field!r} is not a valid "
+                    f"regex: {exc}") from exc
+            if groups == 0:
+                raise ValueError(
+                    f"encoding for {normalized_field!r} needs a group in "
+                    "brackets, such as m([0-9.]+)")
 
             # store the normalized field name and pattern in the dictionary
             normalized_encodings[normalized_field] = normalized_pattern

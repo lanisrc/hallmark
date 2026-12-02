@@ -179,6 +179,22 @@ def test_encoding_changes_only_the_named_field(tmp_path, fmt, name):
     assert frame["inc"].tolist() == ["m30"]
 
 
+@pytest.mark.parametrize("rule, message", [
+    ("m[0-9.]+", "needs a group in brackets"),
+    ("m([0-9.]+", "is not a valid regex"),
+])
+def test_set_config_refuses_an_encoding_rule_that_cannot_work(
+        tmp_path, rule, message):
+    repo = Repo.init(tmp_path / "repo")
+    repo.set_config(fmt="a{spin}_i{inc}.h5")
+    saved = _saved_config(repo)
+
+    with pytest.raises(ValueError, match=message):
+        repo.set_config(encoding_updates={"spin": rule})
+
+    assert _saved_config(repo) == saved
+
+
 def test_set_config_pattern_change_keeps_other_data_settings(tmp_path):
     repo = Repo.init(tmp_path / "repo")
     repo.state.config["data"] = [{"fmt": "b{b}.h5", "db": "data.tsv"}]
