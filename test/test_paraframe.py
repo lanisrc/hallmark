@@ -489,6 +489,15 @@ def test_parse_enforces_type_spec(tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_parse_reads_a_typed_field_where_its_type_puts_it(tmp_path):
+    _write_files(tmp_path, "MAD_a0.5_0001.h5", "SANE_a0.94_0200.h5")
+
+    frame = ParaFrame.parse("{model}_{snap:d}.h5", base_path=tmp_path)
+
+    assert frame["model"].tolist() == ["MAD_a0.5", "SANE_a0.94"]
+    assert frame["snap"].tolist() == ["0001", "0200"]
+
+
 def test_parse_is_case_sensitive(tmp_path):
     _write_files(tmp_path, "q_X_x1.txt", "q_xA_X1.txt")
 

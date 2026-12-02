@@ -466,7 +466,6 @@ class ParaFrame(pd.DataFrame):
         # The spec names that format, so encodings is read only once.
         fmt_enc = yaml_encodings["fmt"] if encoding else fmt
         checker = parse.compile(fmt_enc.lstrip("/"), case_sensitive=True)
-        parser = parse.compile(fmt_g, case_sensitive=True)
         frame = []
         unmatched = []
 
@@ -478,14 +477,18 @@ class ParaFrame(pd.DataFrame):
             else:
                 f_new = f_short
 
-            r = parser.parse(f_new) if checker.parse(f_new) is not None else None
+            r = checker.parse(f_new)
 
             if r is None:
                 unmatched.append(f_short)
                 if debug:
                     print(f'Failed to parse "{f}"')
             else:
-                frame.append({"path": f_short, **r.named})
+                row = {"path": f_short}
+                for name in r.named:
+                    start, end = r.spans[name]
+                    row[name] = f_new[start:end]
+                frame.append(row)
         result = cls(frame, encodings=encodings, base_path=base_path)
         # attempt to convert each parameter column to numeric
         # if conversion fails the column stays as string

@@ -14,6 +14,7 @@ from hallmark.utils import (
     convert_format_value,
     is_valid_checksum,
     iter_repository_files,
+    literal_fields,
     resolve_path_in_root,
     try_numeric_conversion,
     validate_path_name,
@@ -88,6 +89,13 @@ def test_regex_replacement_without_a_regex_keeps_the_value(spec):
 def test_regex_replacement_prefixes_the_captured_group_with_a_hyphen():
     spec = {"fmt": "a{aspin}_i{i}.h5", "encoding": {"aspin": r"m([0-9.]+)"}}
     assert apply_regex_replacement("am0.5_i30.h5", spec) == "a-0.5_i30.h5"
+
+
+def test_literal_fields_reads_a_typed_field_where_its_type_puts_it():
+    fmt = "{model}_{snap:d}.h5"
+    assert literal_fields(fmt, "MAD_a0.5_0001.h5") == {
+        "model": "MAD_a0.5", "snap": "0001"}
+    assert literal_fields(fmt, "MAD_a0.5_final.h5") is None
 
 
 @pytest.mark.parametrize("value, spec, expected", [

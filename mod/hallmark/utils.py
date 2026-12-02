@@ -586,8 +586,8 @@ def literal_format(fmt: str) -> str:
 
     Field values are stored as the text the filename holds, so ``005`` in
     ``x_{doy:03d}.h5`` stays ``005``, as ``hm add PATTERN`` records it.
-    Parse with the full format to validate a name and with this one to read
-    its values.
+    A name is read with this format before its encoding rules are applied,
+    when a typed field may not fit yet.
 
     Args:
         fmt (str): Format string, possibly with specs such as ``{doy:03d}``.
@@ -616,10 +616,14 @@ def literal_fields(fmt: str, target: str):
         unconverted; None if ``target`` does not match. Matching is
         case-sensitive.
     """
-    if parse.parse(fmt, target, case_sensitive=True) is None:
+    match = parse.parse(fmt, target, case_sensitive=True)
+    if match is None:
         return None
-    match = parse.parse(literal_format(fmt), target, case_sensitive=True)
-    return None if match is None else match.named
+    fields = {}
+    for name in match.named:
+        start, end = match.spans[name]
+        fields[name] = target[start:end]
+    return fields
 
 
 def names_repository_metadata(path) -> bool:
