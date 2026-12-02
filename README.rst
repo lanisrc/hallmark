@@ -97,7 +97,7 @@ Development and support
 -----------------------
 
 See the `contribution guidelines
-<https://github.com/lanisrc/hallmark/blob/main/doc/CONTRIBUTING.md>`_ for
+<https://github.com/lanisrc/hallmark/blob/main/CONTRIBUTING.md>`_ for
 development and review practices.
 Report bugs and request help through the
 `issue tracker <https://github.com/lanisrc/hallmark/issues>`_.
