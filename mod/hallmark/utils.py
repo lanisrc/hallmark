@@ -507,6 +507,8 @@ def try_numeric_conversion(series):
     # if any values were unconvertible, return original series
     if converted.isna().any():
         return series
+    if converted.isin([float("inf"), float("-inf")]).any():
+        return series
     # if converting back to str doesn't match original, return original series
     # prevents unintended conversions like "001" -> 1
     # check each pair of converted and original values

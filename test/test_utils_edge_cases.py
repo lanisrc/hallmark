@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from hallmark import utils
@@ -14,6 +15,7 @@ from hallmark.utils import (
     is_valid_checksum,
     iter_repository_files,
     resolve_path_in_root,
+    try_numeric_conversion,
     validate_path_name,
     validate_relative_path,
 )
@@ -137,3 +139,9 @@ def test_a_symlink_missed_while_walking_still_cannot_escape_root(tmp_path,
         resolve_path_in_root(root, "escape/a.txt")
     assert resolve_path_in_root(root, "inside/a.txt") == \
         root.resolve() / "inside" / "a.txt"
+
+
+@pytest.mark.parametrize("text", ["inf", "-inf", "Infinity", "1e400"])
+def test_numeric_conversion_keeps_infinite_values_as_text(text):
+    series = pd.Series([text, "1"])
+    assert try_numeric_conversion(series).tolist() == [text, "1"]
