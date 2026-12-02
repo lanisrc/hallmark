@@ -1297,8 +1297,10 @@ class Repo:
         in ``checkout_placed``. A version never downloaded here is not
         fetched: its file stays, listed in ``status()["stale"]`` until
         ``download`` replaces it. Where downloads are copies rather than links,
-        as on Windows, a copy of the same size as its row is not checked;
-        ``download`` hashes it and puts the row's version back.
+        as on Windows, checkout hashes a copy of the same size as its row to
+        tell its version. ``status()`` does not hash it, so a copy that
+        checkout could not replace is not listed as stale; ``download``
+        hashes it and puts the row's version back.
 
         Args:
             target_branch (string): Branch to switch to.

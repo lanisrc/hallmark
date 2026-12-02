@@ -907,8 +907,9 @@ def checkout(repo, target_branch):
     hold another version with TARGET's, where .hm/objects has it. A version
     never downloaded here is not fetched: its file is reported as stale,
     and `hm download` replaces it. Where downloads are copies rather than
-    links, as on Windows, a copy of the same size is not checked; `hm
-    download` checks it and puts TARGET's version back.
+    links, as on Windows, checkout reads a copy of the same size to tell
+    its version. `hm status` does not read it, so a copy that checkout
+    could not replace is not listed there; `hm download` still replaces it.
     """
     # use the _translate_cli_errors context manager to handle specific exceptions
     with _translate_cli_errors(*_REPO_READ_ERRORS):
