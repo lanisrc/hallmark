@@ -693,7 +693,7 @@ class Repo:
                 the new URL.
             remote_backend_options (dict, optional): Backend-specific configuration.
             encoding_updates (dict[str, str], optional): Updates to encoding rules.
-                Only the field ``aspin`` takes a rule.
+                Each rule applies to its named filename field.
 
         Returns:
             dict: Updated configuration dictionary. Its ``remote`` entry has

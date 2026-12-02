@@ -393,13 +393,10 @@ def test_parse_skips_files_that_fail_to_match_after_encoding(tmp_path, capsys):
     """
     data_path = tmp_path / "a_qq.dat"
     data_path.write_text("contents\n", encoding="utf-8")
-    # this "aspin" regex rewrites the literal "a_" prefix itself, so the encoded
-    # name no longer matches the "a_{n}.dat" parser template at all; it is keyed
-    # "aspin" because that is the only key apply_regex_replacement applies
-    encoding = {"fmt": "a_{n}.dat", "encoding": {"aspin": r"(a)_"}}
+    encoding = {"fmt": "a_{n:d}.dat", "encoding": {"n": r"m([0-9]+)"}}
 
     frame = ParaFrame.parse(
-        "a_{n}.dat", base_path=tmp_path, encodings=encoding, encoding=True,
+        "a_{n:d}.dat", base_path=tmp_path, encodings=encoding, encoding=True,
         debug=True)
 
     assert frame.empty, \

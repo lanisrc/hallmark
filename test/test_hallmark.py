@@ -1712,7 +1712,8 @@ def test_regex_sub_replaces_all_matches_in_one_pass():
     string and replaces them with their negated values. It checks that all matches are
     replaced correctly in one pass, without any unintended side effects.
     """
-    encoding = {"encoding": {"aspin": r"m([0-9]+(?:\.[0-9]+)?)"}}
+    encoding = {"fmt": "source_{aspin}",
+                "encoding": {"aspin": r"m([0-9]+(?:\.[0-9]+)?)"}}
 
     assert apply_regex_replacement("source_m0.5_m12", encoding) == "source_-0.5_-12", \
         "Expected apply_regex_replacement to replace all matches in one pass"

@@ -766,9 +766,8 @@ def restore(repo, staged, paths):
 @click.option("--remote-backend-options", type=click.Path(exists=True, dir_okay=False),
               help="YAML mapping of backend-specific options.")
 @click.option("--encoding", "encodings", multiple=True,
-              help="Rule for hm add --regex, as aspin=REGEX: each match in a file "
-                   'name is read as "-" and its first group. Only the field aspin '
-                   "takes a rule.")
+              help="Rule for hm add --regex, as FIELD=REGEX. Each match in that "
+                   'field is read as "-" followed by the first captured group.')
 @_pass_repo
 def set_config(repo, fmt, remote_name, remote_url, remote_auth, remote_backend,
                remote_backend_options, encodings):
@@ -782,10 +781,10 @@ def set_config(repo, fmt, remote_name, remote_url, remote_auth, remote_backend,
     encoding_updates = {}
     for item in encodings:
         if "=" not in item:
-            raise ClickException('encoding values must use aspin=REGEX')
+            raise ClickException('encoding values must use FIELD=REGEX')
         field, regex = item.split("=", 1)
         if not field.strip():
-            raise ClickException('encoding values must use aspin=REGEX')
+            raise ClickException('encoding values must use FIELD=REGEX')
         encoding_updates[field.strip()] = regex
 
     # use the _translate_cli_errors context manager to handle specific exceptions

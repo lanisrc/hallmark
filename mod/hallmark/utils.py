@@ -463,12 +463,26 @@ def apply_regex_replacement(value, yaml_encodings):
     if not enc:
         return value
 
-    regex = enc.get("aspin", "")
-    if not regex:
+    fmt = yaml_encodings["fmt"].lstrip("/")
+    match = parse.parse(literal_format(fmt), value, case_sensitive=True)
+    if match is None:
         return value
-    # apply the regex substitution to the value,
-    # replacing matches with a hyphen followed by the first captured group.
-    return re.sub(regex, lambda match: "-" + str(match.group(1)), value)
+
+    unnamed = list(match.fixed)
+    new_value = ""
+    for literal, field, _, _ in Formatter().parse(fmt):
+        new_value += literal
+        if field is None:
+            continue
+        if field in match.named:
+            text = match.named[field]
+        else:
+            text = unnamed.pop(0)
+        rule = enc.get(field)
+        if rule:
+            text = re.sub(rule, r"-\1", text)
+        new_value += text
+    return new_value
 
 
 def try_numeric_conversion(series):

@@ -166,19 +166,17 @@ def test_set_config_encoding_updates_keep_the_pattern_and_replace_the_rule(tmp_p
         {"fmt": FMT, "encoding": {"aspin": r"x([0-9]+)"}}]
 
 
-def test_set_config_refuses_an_encoding_rule_for_a_field_other_than_aspin(tmp_path):
-    """
-    hm add --regex reads only the rule of the field aspin, so a rule for another
-    field would be saved and never used.
-    """
+@pytest.mark.parametrize("fmt,name", [
+    ("a{spin}_i{inc}.h5", "am0.5_im30.h5"),
+    ("a{spin}_{spin}_i{inc}.h5", "am0.5_m0.5_im30.h5"),
+])
+def test_encoding_changes_only_the_named_field(tmp_path, fmt, name):
     repo = Repo.init(tmp_path / "repo")
-    repo.set_config(fmt="a{spin}_i{inc}.h5")
-    saved = _saved_config(repo)
-
-    with pytest.raises(ValueError, match="only for a field named aspin"):
-        repo.set_config(encoding_updates={"spin": r"m([0-9.]+)"})
-
-    assert _saved_config(repo) == saved
+    repo.set_config(fmt=fmt, encoding_updates={"spin": r"m([0-9.]+)"})
+    (repo.worktree / name).write_bytes(b"data")
+    frame = repo.add(fmt, encoding=True)
+    assert frame["spin"].tolist() == [-0.5]
+    assert frame["inc"].tolist() == ["m30"]
 
 
 def test_set_config_pattern_change_keeps_other_data_settings(tmp_path):

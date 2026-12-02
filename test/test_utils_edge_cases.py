@@ -84,8 +84,8 @@ def test_regex_replacement_without_a_regex_keeps_the_value(spec):
 
 
 def test_regex_replacement_prefixes_the_captured_group_with_a_hyphen():
-    spec = {"encoding": {"aspin": r"am([0-9.]+)"}}
-    assert apply_regex_replacement("am0.5_i30.h5", spec) == "-0.5_i30.h5"
+    spec = {"fmt": "a{aspin}_i{i}.h5", "encoding": {"aspin": r"m([0-9.]+)"}}
+    assert apply_regex_replacement("am0.5_i30.h5", spec) == "a-0.5_i30.h5"
 
 
 @pytest.mark.parametrize("value, spec, expected", [

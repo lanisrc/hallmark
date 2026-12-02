@@ -468,7 +468,7 @@ def set_config(
         remote_backend_options (mapping, optional): Replace backend options.
             An empty mapping clears options; None leaves them unchanged.
         encoding_updates (dict, optional): Encoding values to merge into
-            the existing configuration. Only the field ``aspin`` takes a rule.
+            the existing configuration, keyed by filename field.
 
     Returns:
         dict: The updated configuration.
@@ -476,8 +476,7 @@ def set_config(
     Raises:
         ValueError: If the new filename format is incompatible with existing
             data, uses a reserved column name, or is set on a remote catalogue
-            with sources; if an encoding rule is for a field other than
-            ``aspin``; or if a remote value is invalid.
+            with sources, or if a remote value is invalid.
             ``RemoteConfigurationError``, a ``ValueError``, reports a remote URL
             with credentials, query or fragment, and an invalid profile name or
             backend.
@@ -556,11 +555,6 @@ def set_config(
             # validate that the encoding pattern is a non-empty string
             normalized_pattern = require_nonempty_string(
                 pattern, label=f"encoding for {field!r}")
-            # utils.apply_regex_replacement reads the rule of this one field
-            if normalized_field != "aspin":
-                raise ValueError(
-                    "An encoding rule works only for a field named aspin; one "
-                    f"for {normalized_field!r} would be saved and never used")
 
             # store the normalized field name and pattern in the dictionary
             normalized_encodings[normalized_field] = normalized_pattern

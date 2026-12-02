@@ -322,7 +322,7 @@ def test_set_config_rejects_an_encoding_without_a_field_name(tmp_path,
     monkeypatch.chdir(tmp_path / "data")
     result = CliRunner().invoke(hallmark, ["set-config", "--encoding", " =a(.*)"])
     assert result.exit_code == 1
-    assert "encoding values must use aspin=REGEX" in result.output
+    assert "encoding values must use FIELD=REGEX" in result.output
 
 
 def test_commit_with_nothing_staged_says_so(tmp_path, monkeypatch):
