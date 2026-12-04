@@ -44,11 +44,8 @@ Features:
 ``Tutorial``
 -------------
 
-Start with the `notebook guide
-<https://github.com/lanisrc/hallmark/blob/main/demo/README.md>`_ for short,
-independent Python tutorials on the basic workflow, local versioning, and
-remote data.
-The ``demo`` folder also contains detailed Python and command-line references.
+Examples of using ``ParaFrame`` with Python API or Command Line Interface (CLI)
+can be found in the Jupyter Notebook tutorials in the ``demo`` folder.
 ``demo/demo_private_data.ipynb`` shows several sources, the object store and
 private servers.
 

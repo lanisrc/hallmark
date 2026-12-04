@@ -21,7 +21,6 @@
   `hm add` asks when a new format meets files that are already sorted, so the
   command can run in a script.
 - `hm clone` accepts an existing empty folder as its destination.
-- Three short tutorial notebooks in `demo/`; start with `demo/README.md`.
 
 ### Fixed
 

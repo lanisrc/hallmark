@@ -78,9 +78,6 @@ def demo_dataset(tmp_path):
 
 
 @pytest.mark.parametrize("notebook", [
-    "01_quickstart.ipynb",
-    "02_local_versioning.ipynb",
-    "03_remote_data.ipynb",
     "demo_cli.ipynb",
     "demo_python.ipynb",
     "demo_add.ipynb",
@@ -108,7 +105,7 @@ def test_demo_notebook_workflow(tmp_path, demo_dataset, notebook):
     env.setdefault("PYTHONUSERBASE", site.getuserbase())
     # Include the checkout for subprocesses even when the package is not installed.
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [
-        str(DEMO_DIR.parent / "mod"), str(DEMO_DIR), env.get("PYTHONPATH")]))
+        str(DEMO_DIR.parent / "mod"), env.get("PYTHONPATH")]))
     if document["metadata"]["kernelspec"]["language"] == "bash":
         bash = shutil.which("bash")
         if bash is None:
