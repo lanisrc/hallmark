@@ -1,9 +1,6 @@
 API Reference
 =============
 
-This section contains the automatically generated API documentation for the
-``hallmark`` package.
-
 Core Repository
 ---------------
 
@@ -11,45 +8,41 @@ Core Repository
    :members:
    :show-inheritance:
 
-.. automodule:: hallmark.repo_state
+.. automodule:: hallmark.repo.history
    :members:
    :show-inheritance:
 
-.. automodule:: hallmark.repo_config
+.. automodule:: hallmark.repo.config
    :members:
    :show-inheritance:
 
-.. automodule:: hallmark.repo_manifest
-   :members:
-   :show-inheritance:
-
-.. automodule:: hallmark.state
-   :members:
-   :show-inheritance:
-
-.. automodule:: hallmark.downloader
-   :members:
-   :show-inheritance:
-
-.. automodule:: hallmark.paraframe
+.. automodule:: hallmark.repo.manifest
    :members:
    :show-inheritance:
 
 Repository Worktrees
 --------------------
 
-.. automodule:: hallmark.worktree
+.. automodule:: hallmark.repo.worktree
    :members:
    :show-inheritance:
 
-.. automodule:: hallmark.repo_worktree
+.. automodule:: hallmark.repo.changes
+   :members:
+   :show-inheritance:
+
+.. automodule:: hallmark.repo.branches
    :members:
    :show-inheritance:
 
 State Management
 ----------------
 
-.. automodule:: hallmark.state
+.. automodule:: hallmark.repo.state
+   :members:
+   :show-inheritance:
+
+.. automodule:: hallmark.repo.catalog
    :members:
    :show-inheritance:
 
@@ -60,25 +53,67 @@ Data Handling
    :members:
    :show-inheritance:
 
-.. automodule:: hallmark.objects
-   :members:
-   :show-inheritance:
-
-.. automodule:: hallmark.eht_datatree
+.. automodule:: hallmark.repo.objects
    :members:
    :show-inheritance:
 
 Downloading
 -----------
 
-.. automodule:: hallmark.downloader
+.. automodule:: hallmark.remote.download
+   :members:
+   :show-inheritance:
+
+.. automodule:: hallmark.remote.plan
+   :members:
+   :show-inheritance:
+
+Catalog Sources
+---------------
+
+.. automodule:: hallmark.remote
+   :members:
+   :show-inheritance:
+
+.. automodule:: hallmark.remote.add
+   :members:
+   :show-inheritance:
+   :exclude-members: path, source, content, clashes, can_prefix
+
+.. automodule:: hallmark.remote.sources
+   :members:
+   :show-inheritance:
+
+.. automodule:: hallmark.remote.discovery
+   :members:
+   :show-inheritance:
+
+.. automodule:: hallmark.remote.clone
+   :members:
+   :show-inheritance:
+
+Data Backends
+-------------
+
+.. automodule:: hallmark.remote.backends
+   :members:
+   :show-inheritance:
+
+Authentication Profiles
+-----------------------
+
+.. automodule:: hallmark.transport.auth
+   :members:
+   :show-inheritance:
+
+.. automodule:: hallmark.transport.secrets
    :members:
    :show-inheritance:
 
 Utilities
 ---------
 
-.. automodule:: hallmark.helper_functions
+.. automodule:: hallmark.utils
    :members:
    :show-inheritance:
 
@@ -86,7 +121,7 @@ Utilities
    :members:
    :show-inheritance:
 
-.. automodule:: hallmark.dothm
+.. automodule:: hallmark.repo.dothm
    :members:
    :show-inheritance:
 
@@ -97,53 +132,6 @@ Utilities
 Command Line Interface
 ----------------------
 
-The Hallmark command-line interface provides commands for creating, managing,
-and interacting with Hallmark repositories.
-
 .. automodule:: hallmark.cli
    :members:
    :show-inheritance:
-
-Building a repository
----------------------
-
-Build a repository and choose filename formats interactively::
-
-   hallmark build ./repositories EHTC_2018L1_Dec2024
-
-Load formats and remotes from an existing configuration::
-
-   hallmark build ./repositories EHTC_2018L1_Dec2024 \
-       --config-file ./existing/config.yml
-
-Provide filename formats directly::
-
-   hallmark build ./repositories EHTC_EXAMPLE \
-       --fmt "images/{source}_{date}.fits=data" \
-       --fmt "README.{format}=readme"
-
-Provide a custom remote or remotes::
-
-   hallmark build ./repositories EHTC_EXAMPLE \
-       --remote "origin=https://data.example.org/EHTC_EXAMPLE/" \
-       --remote "backup=https://backup.example.org/EHTC_EXAMPLE/"
-
-The generated repository is named ``DATASET_NAME.hm``. The ``--fmt`` option
-may be repeated, but it cannot be combined with ``--config-file``.
-
-Downloading remote data
------------------------
-
-Download specific remote-relative paths::
-
-   hallmark download README.md data/example.fits
-
-Download everything represented by a configured TSV::
-
-   hallmark download --tsv data.tsv
-
-Preview a complete repository download::
-
-   hallmark download --all --dry-run
-
-Large selections require confirmation unless ``--yes`` is supplied.

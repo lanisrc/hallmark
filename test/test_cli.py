@@ -15,19 +15,25 @@
 
 import os
 import requests
-import yaml
-import importlib
+import importlib.metadata
 import pytest
+import pandas as pd
 from pathlib        import Path
+from shutil         import rmtree
 from click.testing  import CliRunner
 from git import Repo as GitRepo
 from git.exc import GitError
 from types import SimpleNamespace
 
-from hallmark import ParaFrame
+from hallmark import ParaFrame, Repo
 from hallmark.cli import hallmark
-from hallmark.downloader import DownloadError, BULK_DOWNLOAD_WARNING_FILE_COUNT
-from hallmark.helper_functions import chdir
+from hallmark.remote.download import DownloadError
+from hallmark.remote.plan import DownloadItem, DownloadPlan
+from hallmark.utils import use_working_directory
+
+_CLICK_RUNNER_SIGNALS_EOF = tuple(
+    int(part) for part in importlib.metadata.version("click").split(".")[:2]
+) >= (8, 2)
 
 cli_module = importlib.import_module("hallmark.cli")
 
@@ -50,21 +56,34 @@ def _install_repo(monkeypatch, worktree=Path("worktree")):
         A SimpleNamespace object representing the fake repository, with a 'worktree'
         attribute set to the given worktree path.
     """
-    repo = SimpleNamespace(worktree=worktree)
+    repo = SimpleNamespace(
+        worktree=worktree,
+        plan_download=lambda output=None, **kwargs: _download_plan(
+            0, output or worktree or "downloads"))
     monkeypatch.setattr(cli_module, "Repo", lambda path: repo)
     return repo
 
 
-def _selection(count):
-    """
-    Return a list of (Path, None) tuples for testing download selection,
-    with the given count of files.
-    Args:
-        count: The number of files to generate for the selection.
-    Returns:
-        A list of tuples, each containing a Path object for a file and None.
-    """
-    return [(Path(f"file-{index:03d}.dat"), None) for index in range(count)]
+def _download_plan(count, output=Path("worktree")):
+    """Create a download plan for CLI display and approval tests."""
+    return DownloadPlan(tuple(DownloadItem(Path(f"file-{index:03d}.dat"),
+                                           size_bytes=8 if index == 0 else None)
+                              for index in range(count)),
+                        "https://example.test/data/", Path(output))
+
+
+def _local_cli_catalog(path):
+    """Create a local catalog for a small, simulated HTTP dataset."""
+    repo = Repo.init(path)
+    repo.state.config = {
+        "data": [{"db": "data.tsv"}],
+        "remote": {"name": "origin", "url": "https://example.test/data/"}}
+    repo.state.data = pd.DataFrame([
+        {"path": "tiny.fits", "size_bytes": 4},
+        {"path": "other.txt", "size_bytes": 5}])
+    repo.dothm.save_state(repo.state)
+    repo.dothm.index.commit("Catalog two remote files")
+    return repo
 
 
 def parse(result):
@@ -126,7 +145,7 @@ def test_cli_info_shows_dothm_and_worktree_paths():
     runner = CliRunner()
     with runner.isolated_filesystem():
         runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
+        with use_working_directory("repo"):
             result = runner.invoke(hallmark, ["info"])
 
             assert result.exit_code == 0, \
@@ -150,7 +169,7 @@ def test_cli():
         result = runner.invoke(hallmark, ["init", "repo"])
         assert result.exit_code == 0, f"Expected exit code 0, got {result.exit_code}"
 
-        with chdir("repo"):
+        with use_working_directory("repo"):
             assert Path(".hm").is_dir(), "Expected .hm directory to exist after init"
 
             for file in files:
@@ -169,7 +188,8 @@ def test_cli():
                 f"Expected exit code 0 for commit, got {result.exit_code}"
             assert "Committed staged state changes." in result.output
 
-            result = runner.invoke(hallmark, ["checkout", "experiment"])
+            result = runner.invoke(hallmark, ["branch", "experiment"])
+            assert result.exit_code == 0, result.output
             result = runner.invoke(hallmark, ["checkout", "experiment"])
             assert result.exit_code == 0, \
                 f"Expected exit code 0 for checkout, got {result.exit_code}"
@@ -210,44 +230,6 @@ def test_cli():
                 f"Expected uncommitted changes message, got: {result.output}"
 
 
-def test_cli_add_dot_and_explicit_paths():
-    """
-    Test the hallmark CLI 'add' command with '.' and explicit paths.
-    This test initializes a hallmark repository, adds files using both '.'
-    and explicit paths, and verifies the behavior of the add command.
-    """
-    runner = CliRunner()
-    with runner.isolated_filesystem():
-        runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
-            Path("a0_i0.h5").write_text("a0_i0.h5\n", encoding="utf-8")
-            Path("a0_i30.h5").write_text("a0_i30.h5\n", encoding="utf-8")
-
-            result = runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
-            assert result.exit_code == 0, \
-                f"Expected exit code 0 for add, got {result.exit_code}"
-
-            Path("a0_i0.h5").unlink()
-            Path("a1_i45.h5").write_text("a1_i45.h5\n", encoding="utf-8")
-            result = runner.invoke(hallmark, ["add", "."])
-            assert result.exit_code == 0, \
-                f"Expected exit code 0 for add with '.', got {result.exit_code}"
-
-            manifest = Path(".hm/data.tsv").read_text(encoding="utf-8")
-            assert "a0_i0.h5" not in manifest, \
-                "Expected a0_i0.h5 to be removed from manifest"
-            assert "\t1\t45" in manifest or ",1,45" not in manifest, \
-                "Expected encoding information for a1_i45.h5 in manifest"
-
-            Path("top1.h5").write_text("top1.h5\n", encoding="utf-8")
-            Path("top2.h5").write_text("top2.h5\n", encoding="utf-8")
-            result = runner.invoke(hallmark, ["add", "top1.h5", "top2.h5"])
-            assert result.exit_code != 0, f"Expected non-zero exit code for add with \
-                explicit paths, got {result.exit_code}"
-            assert "explicit path add is not supported" in result.output, \
-                f"Expected explicit path add error message, got: {result.output}"
-
-
 def test_cli_add_regex_flag(monkeypatch):
     """
     Test the hallmark CLI 'add' command with the '--regex' flag. This test initializes
@@ -259,7 +241,7 @@ def test_cli_add_regex_flag(monkeypatch):
     runner = CliRunner()
     with runner.isolated_filesystem():
         runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
+        with use_working_directory("repo"):
             called = {}
 
             def fake_add(self, fmt, encoding=False):
@@ -286,7 +268,7 @@ def test_cli_status():
     runner = CliRunner()
     with runner.isolated_filesystem():
         runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
+        with use_working_directory("repo"):
             Path("a0_i0.h5").write_text("a0_i0.h5\n", encoding="utf-8")
             Path("a0_i30.h5").write_text("a0_i30.h5\n", encoding="utf-8")
             runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
@@ -310,50 +292,6 @@ def test_cli_status():
                 message in status output, got: {result.output}"
             assert "untracked.h5" in result.output, f"Expected untracked file \
                 untracked.h5 in status output, got: {result.output}"
-
-
-def test_cli_set_config_and_add_dot():
-    """
-    Test the hallmark CLI 'set-config' command and subsequent 'add' command.
-    This test initializes a hallmark repository, sets configuration options, adds files,
-    and verifies that the configuration is correctly updated and that the files are
-    added to the repository.
-    """
-    runner = CliRunner()
-    with runner.isolated_filesystem():
-        runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
-            result = runner.invoke(
-                hallmark,
-                [
-                    "set-config",
-                    "--fmt", "b{a}_i{i}.h5",
-                    "--remote-name", "origin",
-                    "--remote-url", "https://example.com/path",
-                    "--encoding", r"aspin=m([0-9]+(\.[0-9]+)?|\.[0-9]+)",
-                ],
-            )
-            assert result.exit_code == 0, f"Expected exit code 0 for set-config, \
-                got {result.exit_code}"
-            assert "Updated hallmark config." in result.output, \
-                f"Expected config update message, got: {result.output}"
-
-            Path("b0_i0.h5").write_text("b0_i0.h5\n", encoding="utf-8")
-            Path("b0_i30.h5").write_text("b0_i30.h5\n", encoding="utf-8")
-            result = runner.invoke(hallmark, ["add", "."])
-            assert result.exit_code == 0, \
-                f"Expected exit code 0 for add, got {result.exit_code}"
-
-            manifest = Path(".hm/data.tsv").read_text(encoding="utf-8")
-            assert "sha1\ta\ti" in manifest, "Expected encoding information in manifest"
-
-            config = Path(".hm/config.yml").read_text(encoding="utf-8")
-            assert "fmt: b{a}_i{i}.h5" in config, "Expected fmt entry in config"
-            assert "name: origin" in config, "Expected remote name in config"
-            assert "url: https://example.com/path" in config, \
-                "Expected remote URL in config"
-            assert r"aspin: m([0-9]+(\.[0-9]+)?|\.[0-9]+)" in config, \
-                "Expected encoding regex in config"
 
 
 def test_cli_set_config_validates_explicit_empty_format():
@@ -391,7 +329,7 @@ def test_cli_status_shows_staged_state_after_set_config():
     runner = CliRunner()
     with runner.isolated_filesystem():
         runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
+        with use_working_directory("repo"):
             result = runner.invoke(hallmark, ["set-config", "--fmt", "b{a}_i{i}.h5"])
             assert result.exit_code == 0, \
                 f"Expected exit code 0 for set-config, got {result.exit_code}"
@@ -422,7 +360,7 @@ def test_cli_set_config_rejects_malformed_encoding():
     runner = CliRunner()
     with runner.isolated_filesystem():
         runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
+        with use_working_directory("repo"):
             result = runner.invoke(hallmark, ["set-config", "--encoding", "aspin"])
 
             assert result.exit_code != 0, f"Expected non-zero exit code for malformed \
@@ -440,7 +378,7 @@ def test_cli_log():
     runner = CliRunner()
     with runner.isolated_filesystem():
         runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
+        with use_working_directory("repo"):
             result = runner.invoke(hallmark, ["log"])
             assert result.exit_code == 0, \
                 f"Expected exit code 0 for log, got {result.exit_code}"
@@ -463,6 +401,493 @@ def test_cli_log():
                 f"Expected log output to match git log, got: {result.output.strip()}"
 
 
+def test_cli_config_reads_back_a_value(without_configured_identity):
+    """
+    Test that 'config KEY' with no value prints the configured value, the way
+    'git config KEY' does, and explains how to set it when there is none.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            with GitRepo(".hm").config_writer() as writer:
+                writer.remove_section("user")
+
+            missing = runner.invoke(hallmark, ["config", "user.name"])
+            assert missing.exit_code != 0, \
+                f"Expected a non-zero exit code, got {missing.exit_code}"
+            assert "user.name is not set" in missing.output, \
+                f"Expected a not-set message, got: {missing.output}"
+
+            runner.invoke(hallmark, ["config", "user.name", "Ram Adithya"])
+            result = runner.invoke(hallmark, ["config", "user.name"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 reading the value, got {result.exit_code}"
+            assert result.output.strip() == "Ram Adithya", \
+                f"Expected the stored value printed, got: {result.output!r}"
+
+
+def test_cli_config_reads_back_an_inherited_value(without_configured_identity):
+    """
+    Test that 'config KEY' reports a value configured outside the repository, since
+    that is the author a commit here would be signed with.
+    Args:
+        without_configured_identity: fixture providing an empty home directory.
+    """
+    (without_configured_identity / ".gitconfig").write_text(
+        "[user]\n\tname = Global Person\n\temail = global@example.edu\n",
+        encoding="utf-8")
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            with GitRepo(".hm").config_writer() as writer:
+                writer.remove_section("user")
+
+            result = runner.invoke(hallmark, ["config", "user.email"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0, got {result.exit_code}: {result.output}"
+            assert result.output.strip() == "global@example.edu", \
+                f"Expected the inherited value printed, got: {result.output!r}"
+
+
+def test_cli_config_sets_the_commit_author(without_configured_identity):
+    """
+    Test the hallmark CLI 'config' command. This test clears the author configured for
+    a repository, sets it again through the CLI, and verifies the commit is signed
+    with it.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            with GitRepo(".hm").config_writer() as writer:
+                writer.remove_section("user")
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+
+            refused = runner.invoke(hallmark, ["commit", "-m", "First dataset"])
+            assert refused.exit_code != 0, \
+                f"Expected a non-zero exit code, got {refused.exit_code}"
+            assert "Set your name and email first" in refused.output, \
+                f"Expected an identity error, got: {refused.output}"
+
+            runner.invoke(hallmark, ["config", "user.name", "Ram Adithya"])
+            result = runner.invoke(
+                hallmark, ["config", "user.email", "ram@example.edu"])
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for config, got {result.exit_code}: " \
+                f"{result.output}"
+
+            committed = runner.invoke(hallmark, ["commit", "-m", "First dataset"])
+            assert committed.exit_code == 0, \
+                f"Expected the commit to succeed, got: {committed.output}"
+            author = GitRepo(".hm").head.commit.author
+            assert (author.name, author.email) \
+                == ("Ram Adithya", "ram@example.edu"), \
+                f"Expected the commit to be signed with the identity, got {author}"
+
+
+def test_cli_commit_takes_the_author_from_the_environment(
+        without_configured_identity, monkeypatch):
+    """
+    Test that 'commit' accepts an author given by GIT_AUTHOR_NAME and
+    GIT_AUTHOR_EMAIL, as git does, when none is configured, and signs the
+    commit as that author rather than a committer guessed from the host.
+    """
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Env Author")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "env@example.edu")
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            with GitRepo(".hm").config_writer() as writer:
+                writer.remove_section("user")
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+
+            shown = runner.invoke(hallmark, ["config", "user.name"])
+            committed = runner.invoke(hallmark, ["commit", "-m", "First dataset"])
+
+            assert shown.output.strip() == "Env Author", \
+                f"Expected the author from the environment, got: {shown.output!r}"
+            assert committed.exit_code == 0, \
+                f"Expected the commit to succeed, got: {committed.output}"
+            commit = GitRepo(".hm").head.commit
+            for actor in (commit.author, commit.committer):
+                assert (actor.name, actor.email) \
+                    == ("Env Author", "env@example.edu"), \
+                    f"Expected the environment identity, got {actor}"
+
+
+def test_cli_commit_takes_the_committer_from_the_environment(monkeypatch):
+    """
+    Test that GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL set only the committer,
+    and that a blank GIT_AUTHOR_NAME leaves the configured author in place.
+    """
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "  ")
+    monkeypatch.delenv("GIT_AUTHOR_EMAIL", raising=False)
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Env Committer")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "committer@example.edu")
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+
+            committed = runner.invoke(hallmark, ["commit", "-m", "First dataset"])
+
+            assert committed.exit_code == 0, \
+                f"Expected the commit to succeed, got: {committed.output}"
+            commit = GitRepo(".hm").head.commit
+            assert (commit.author.name, commit.author.email) \
+                == ("Hallmark Tests", "tests@example.invalid"), \
+                f"Expected the configured author, got {commit.author}"
+            assert (commit.committer.name, commit.committer.email) \
+                == ("Env Committer", "committer@example.edu"), \
+                f"Expected the environment committer, got {commit.committer}"
+
+
+@pytest.mark.parametrize(
+    "arguments", [
+        ["config"],
+        ["config", "user.name", "   "],
+        ["config", "user.nickname", "Ram"],
+        ["config", "user.nickname"]])
+def test_cli_config_shows_usage_and_changes_nothing(
+        arguments, without_configured_identity):
+    """
+    Test that 'config' with a missing key, a missing or blank value, or an
+    unsupported key reports how to use it and stores nothing.
+    Args:
+        arguments: a parameterized argument list that should be rejected.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            with GitRepo(".hm").config_writer() as writer:
+                writer.remove_section("user")
+
+            result = runner.invoke(hallmark, arguments)
+
+            assert result.exit_code != 0, \
+                f"Expected a non-zero exit code, got {result.exit_code}"
+            assert "Usage: hm config user.name" in result.output, \
+                f"Expected usage guidance, got: {result.output}"
+            assert Repo(".").identity() == (None, None), \
+                f"Expected nothing stored, got {Repo('.').identity()}"
+
+
+def test_cli_checkout_rejects_an_unknown_target():
+    """
+    Test that 'checkout' no longer creates a branch from an unrecognized name, and
+    reports it as a clean error instead.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "Original calibration"])
+
+            result = runner.invoke(hallmark, ["checkout", "brand-new"])
+
+            assert result.exit_code != 0, \
+                f"Expected a non-zero exit code, got {result.exit_code}"
+            assert "no branch or commit named" in result.output, \
+                f"Expected an unknown-target error, got: {result.output}"
+
+            listed = runner.invoke(hallmark, ["branch"])
+            assert "brand-new" not in listed.output, \
+                f"Expected no branch to be created, got: {listed.output}"
+
+
+def test_cli_checkout_of_a_commit_reports_no_branch():
+    """
+    Test that 'checkout COMMIT' restores that commit's files and reports that no
+    branch is selected, rather than creating a branch named after the commit.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "Original calibration"])
+            first_commit = GitRepo(".hm").head.commit.hexsha[:7]
+            Path("a0_i0.h5").write_text("recalibrated\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "."])
+            runner.invoke(hallmark, ["commit", "-m", "New calibration"])
+
+            result = runner.invoke(hallmark, ["checkout", first_commit])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for a commit checkout, got " \
+                f"{result.exit_code}: {result.output}"
+            assert "not on a branch" in result.output.lower(), \
+                f"Expected a detached-commit message, got: {result.output}"
+            assert Path("a0_i0.h5").read_text(encoding="utf-8") == "original\n", \
+                "Expected the commit's file contents to be restored."
+
+            listed = runner.invoke(hallmark, ["branch"])
+            assert first_commit not in listed.output.replace(
+                f"commit {first_commit}", ""), \
+                f"Expected no branch named after the commit, got: {listed.output}"
+
+
+def test_cli_reports_a_detached_commit_without_crashing():
+    """
+    Test that 'status' and 'branch' describe a detached commit instead of raising, and
+    that 'commit' refuses with the instructions for saving the work on a branch.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "Original calibration"])
+            Path("a0_i0.h5").write_text("recalibrated\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "."])
+            runner.invoke(hallmark, ["commit", "-m", "New calibration"])
+            GitRepo(".hm").git.checkout("--detach", "HEAD~1")
+
+            status = runner.invoke(hallmark, ["status"])
+            assert status.exit_code == 0, \
+                f"Expected exit code 0 for status, got {status.exit_code}: " \
+                f"{status.output}"
+            assert "Not on a branch" in status.output, \
+                f"Expected a detached-commit status, got: {status.output}"
+
+            listed = runner.invoke(hallmark, ["branch"])
+            assert listed.exit_code == 0, \
+                f"Expected exit code 0 for branch, got {listed.exit_code}"
+            assert "no branch" in listed.output, \
+                f"Expected no branch to be selected, got: {listed.output}"
+            assert "* main" not in listed.output, \
+                f"Expected main not to be marked current, got: {listed.output}"
+
+            Path("a0_i0.h5").write_text("edited\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "."])
+            refused = runner.invoke(hallmark, ["commit", "-m", "should be refused"])
+
+            assert refused.exit_code != 0, \
+                f"Expected a non-zero exit code, got {refused.exit_code}"
+            assert "hm branch <name>" in refused.output, \
+                f"Expected instructions for saving the work, got: {refused.output}"
+
+
+def test_cli_branch_creates_a_branch_without_switching():
+    """
+    Test the hallmark CLI 'branch NAME' command. This test creates a branch and
+    verifies that it is listed while the repository stays on the current branch.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "Original calibration"])
+
+            result = runner.invoke(hallmark, ["branch", "recal"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for branch NAME, got {result.exit_code}: " \
+                f"{result.output}"
+            assert 'Created branch "recal".' in result.output, \
+                f"Expected a creation message, got: {result.output}"
+
+            listed = runner.invoke(hallmark, ["branch"])
+            assert "* main" in listed.output, \
+                f"Expected to stay on main, got: {listed.output}"
+            assert "  recal" in listed.output, \
+                f"Expected recal to be listed, got: {listed.output}"
+
+
+def test_cli_branch_reports_a_duplicate_name_cleanly():
+    """
+    Test that 'branch NAME' reports an existing branch name as a clean error rather
+    than replacing the branch.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("original\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "Original calibration"])
+            runner.invoke(hallmark, ["branch", "recal"])
+
+            result = runner.invoke(hallmark, ["branch", "recal"])
+
+            assert result.exit_code != 0, \
+                f"Expected a non-zero exit code, got {result.exit_code}"
+            assert "branch already exists" in result.output, \
+                f"Expected a duplicate-name error, got: {result.output}"
+
+
+def test_cli_worktree_remove_requires_force_for_untracked_files():
+    """
+    Test that 'worktree remove' refuses a worktree holding untracked files unless
+    --force is given, since the whole directory would otherwise be deleted.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("main contents\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "main data"])
+            runner.invoke(hallmark, ["worktree", "add", "../linked", "experiment"])
+            Path("../linked/notes.txt").write_text("scratch\n", encoding="utf-8")
+
+            refused = runner.invoke(hallmark, ["worktree", "remove", "../linked"])
+
+            assert refused.exit_code != 0, \
+                f"Expected a non-zero exit code, got {refused.exit_code}"
+            assert "uncommitted or untracked files" in refused.output, \
+                f"Expected an unsaved-files error, got: {refused.output}"
+            assert Path("../linked").exists(), \
+                "Expected the worktree to be preserved when the removal is refused."
+
+            forced = runner.invoke(
+                hallmark, ["worktree", "remove", "../linked", "--force"])
+
+            assert forced.exit_code == 0, \
+                f"Expected exit code 0 for a forced removal, got {forced.exit_code}: " \
+                f"{forced.output}"
+            assert not Path("../linked").exists(), \
+                "Expected a forced removal to delete the worktree."
+
+
+def test_cli_worktree_prune_reports_stale_records():
+    """
+    Test the hallmark CLI 'worktree prune' command. This test deletes a worktree
+    directory by hand and verifies that pruning clears the record it leaves behind.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("main contents\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "main data"])
+            runner.invoke(hallmark, ["worktree", "add", "../linked", "experiment"])
+
+            empty = runner.invoke(hallmark, ["worktree", "prune"])
+            assert "No stale worktree records" in empty.output, \
+                f"Expected nothing to prune, got: {empty.output}"
+
+            rmtree(Path("../linked"))
+            result = runner.invoke(hallmark, ["worktree", "prune"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for worktree prune, got {result.exit_code}"
+            assert "Pruned 1 stale worktree record" in result.output, \
+                f"Expected one pruned record, got: {result.output}"
+            listed = runner.invoke(hallmark, ["worktree", "list"])
+            assert "[experiment]" not in listed.output, \
+                f"Expected the stale record to be gone, got: {listed.output}"
+
+
+def test_cli_worktree_add_creates_worktree_at_explicit_path():
+    """
+    Test the hallmark CLI 'worktree add' command. This test links a worktree for a
+    second branch at a chosen path and verifies that the branch's data is restored
+    there and that it is listed.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("main contents\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "main data"])
+            runner.invoke(hallmark, ["branch", "experiment"])
+            runner.invoke(hallmark, ["checkout", "experiment"])
+            Path("a0_i0.h5").write_text("experiment contents\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "."])
+            runner.invoke(hallmark, ["commit", "-m", "experiment data"])
+            runner.invoke(hallmark, ["checkout", "main"])
+
+            result = runner.invoke(
+                hallmark, ["worktree", "add", "../chosen-name", "experiment"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for worktree add, got {result.exit_code}: " \
+                f"{result.output}"
+            linked_file = Path("../chosen-name/a0_i0.h5")
+            assert linked_file.read_text(encoding="utf-8") == "experiment contents\n", \
+                f"Expected 'experiment contents\\n', got " \
+                f"{linked_file.read_text(encoding='utf-8')}"
+
+            listed = runner.invoke(hallmark, ["worktree", "list"])
+            assert "[experiment]" in listed.output, \
+                f"Expected the new worktree listed on experiment, got: {listed.output}"
+
+
+def test_cli_worktree_add_defaults_branch_to_destination_name():
+    """
+    Test that 'worktree add' without a BRANCH argument creates and checks out a branch
+    named after the destination directory, the way 'git worktree add' does.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("a0_i0.h5\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "main data"])
+
+            result = runner.invoke(hallmark, ["worktree", "add", "../scratch-run"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for worktree add, got {result.exit_code}: " \
+                f"{result.output}"
+            branches = runner.invoke(hallmark, ["branch"])
+            assert "scratch-run" in branches.output, \
+                f"Expected a 'scratch-run' branch, got: {branches.output}"
+
+
+def test_cli_worktree_list_marks_active_worktree():
+    """
+    Test the hallmark CLI 'worktree list' command. This test links a worktree for a
+    second branch and verifies that both are listed with their branches and that the
+    active one is marked.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("a0_i0.h5\n", encoding="utf-8")
+            runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            runner.invoke(hallmark, ["commit", "-m", "add first file"])
+            runner.invoke(hallmark, ["branch", "experiment"])
+            Repo(".").add_worktree("experiment")
+
+            result = runner.invoke(hallmark, ["worktree", "list"])
+
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for worktree list, got {result.exit_code}: " \
+                f"{result.output}"
+            lines = [line for line in result.output.splitlines() if line.strip()]
+            assert len(lines) == 2, \
+                f"Expected two worktrees listed, got: {result.output}"
+            current = [line for line in lines if line.startswith("*")]
+            assert len(current) == 1, \
+                f"Expected exactly one worktree marked current, got: {result.output}"
+            assert "[main]" in current[0], \
+                f"Expected the active worktree to be on main, got: {current[0]}"
+            assert any("[experiment]" in line for line in lines), \
+                f"Expected the linked worktree on experiment, got: {result.output}"
+
+
 def test_cli_branch_lists_local_branches_and_marks_current():
     """
     Test the hallmark CLI 'branch' command. This test initializes a hallmark repository,
@@ -472,10 +897,11 @@ def test_cli_branch_lists_local_branches_and_marks_current():
     runner = CliRunner()
     with runner.isolated_filesystem():
         runner.invoke(hallmark, ["init", "repo"])
-        with chdir("repo"):
+        with use_working_directory("repo"):
             Path("a0_i0.h5").write_text("a0_i0.h5\n", encoding="utf-8")
             runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
             runner.invoke(hallmark, ["commit", "-m", "add first file"])
+            runner.invoke(hallmark, ["branch", "experiment"])
             runner.invoke(hallmark, ["checkout", "experiment"])
             result = runner.invoke(hallmark, ["branch"])
 
@@ -517,8 +943,7 @@ def test_cli_help_lists_commands():
         f"Expected 'set-config' command in help output, got: {result.output}"
     assert "status" in result.output, \
         f"Expected 'status' command in help output, got: {result.output}"
-    assert "build" in result.output, \
-        f"Expected 'build' command in help output, got: {result.output}"
+    assert "  build " not in result.output
     assert "download" in result.output, \
         f"Expected 'download' command in help output, got: {result.output}"
 
@@ -544,7 +969,7 @@ def test_clone_existing_destination_fails_with_plain_git_stderr():
         (target / "placeholder.txt").write_text("test\n", encoding="utf-8")
         result = runner.invoke(
             hallmark,
-            ["clone", "--no-fetch-data", str(source / ".hm"), str(target)])
+            ["clone", str(source / ".hm"), str(target)])
 
         assert result.exit_code != 0, \
             f"Expected non-zero exit code for clone, got {result.exit_code}"
@@ -557,7 +982,7 @@ def test_clone_existing_destination_fails_with_plain_git_stderr():
         assert (
             result.output.strip()
             == "fatal: destination path 'repo3' already exists and "
-            "is not an empty directory."), \
+            "is not empty."), \
             f"Expected git error message, got: {result.output.strip()}"
 
 
@@ -602,7 +1027,7 @@ def test_clone_copies_committed_hallmark_state():
         GitRepo(str(source / ".hm")).index.commit("commit initial hallmark state")
         result = runner.invoke(
             hallmark,
-            ["clone", "--no-fetch-data", str(source / ".hm"), "target"])
+            ["clone", str(source / ".hm"), "target", "--no-download"])
 
         assert result.exit_code == 0, \
             f"Expected exit code 0 for clone, got {result.exit_code}"
@@ -618,74 +1043,31 @@ def test_clone_copies_committed_hallmark_state():
             "Expected data.tsv to exist in target after clone"
 
 
-def test_clone_reports_download_error_cleanly(monkeypatch):
-    """
-    Test that the hallmark CLI 'clone' command reports a download error cleanly
-    when the remote URL is not configured in config.yml.
-    This test initializes a hallmark repository, monkeypatches the download function
-    to raise a DownloadError, and verifies that the clone command fails with the
-    expected error message.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    """
-    runner = CliRunner()
-    with runner.isolated_filesystem():
-        source = Path("source")
-        result = runner.invoke(hallmark, ["init", str(source)])
-        assert result.exit_code == 0, \
-            f"Expected exit code 0 for init, got {result.exit_code}"
+def test_clone_reports_download_error_cleanly(monkeypatch, tmp_path):
+    source = _local_cli_catalog(tmp_path / "source")
 
-        GitRepo(str(source / ".hm")).index.commit("commit initial hallmark state")
-        def boom(*args, **kwargs):
-            """Simulate a download error by raising a DownloadError."""
-            raise DownloadError("Remote URL not configured in config.yml")
-        monkeypatch.setattr("hallmark.cli.download_remote_data", boom)
-        monkeypatch.setattr(
-            "hallmark.cli.select_download_files",
-            lambda *args, **kwargs: [(Path("data.bin"), None)])
-        result = runner.invoke(
-            hallmark,
-            ["clone", str(source / ".hm"), "target"])
+    def fail_download(self, plan, **kwargs):
+        raise DownloadError("Remote download failed")
 
-        assert result.exit_code != 0, f"Expected non-zero exit code for clone with \
-            download error, got {result.exit_code}"
-        assert "Remote URL not configured in config.yml" in result.output, \
-            f"Expected download error message in output, got: {result.output}"
+    monkeypatch.setattr(Repo, "download", fail_download)
+    result = CliRunner().invoke(hallmark, [
+        "clone", str(source.dothm.path), str(tmp_path / "target")],
+        input="y\n")
+    assert result.exit_code != 0
+    assert "Error: Remote download failed" in result.output
+    assert "Download these files? [y/N]" in result.output
 
 
-def test_clone_cli_skips_download_when_no_remote_files(monkeypatch):
-    """
-    Test that the hallmark CLI 'clone' command skips the download step when there are
-    no remote files configured in the source repository.
-    This test monkeypatches the Repo class to simulate a source repository with no
-    remote files and verifies that the clone command completes successfully without
-    attempting to download any files.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    """
-    repo = SimpleNamespace()
-    class FakeRepo:
-        """Fake Repo class to simulate a hallmark repository with no remote files."""
-        @staticmethod
-        def clone(url, path, fetch_data=False):
-            """Simulate cloning a repository by returning a SimpleNamespace."""
-            return repo
-
-        @staticmethod
-        def lwpaths(path):
-            """Return the paths to the .hm directory and the worktree."""
-            return Path(path) / ".hm", Path(path)
-    monkeypatch.setattr(cli_module, "Repo", FakeRepo)
-    monkeypatch.setattr(
-        cli_module, "select_download_files", lambda *args, **kwargs: [])
-    result = CliRunner().invoke(hallmark, ["clone", "source", "target"])
-
-    assert result.exit_code == 0, f"Expected exit code 0 for clone with no remote \
-        files, got {result.exit_code}"
-    assert 'Successfully cloned to "target"' in result.output, \
-        f"Expected success message in output, got: {result.output}"
-    assert "No remote data files are configured." in result.output, \
-        f"Expected message about no remote files, got: {result.output}"
+def test_clone_cli_skips_download_when_no_remote_files(monkeypatch, tmp_path):
+    source = Repo.init(tmp_path / "source")
+    source.commit("Empty catalog")
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(hallmark, [
+        "clone", str(source.dothm.path), "target"])
+    assert result.exit_code == 0, result.output
+    assert 'Successfully cloned to "target"' in result.output
+    assert "No files selected for download." in result.output
+    assert "Download these files?" not in result.output
 
 
 @pytest.mark.parametrize("max_workers", [0, -1])
@@ -715,466 +1097,14 @@ def test_clone_rejects_nonpositive_max_workers(max_workers):
 
 ### build tests ###
 
-def test_build_cli_parses_fmts_remotes_and_db_suffix(monkeypatch):
-    """
-    Test that the hallmark CLI 'build' command correctly parses format entries,
-    remote entries, and database suffixes from the command line arguments.
-    This test monkeypatches the build_repo function to capture the arguments passed
-    to it and verifies that the parsed values match the expected values.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    """
-    captured = {}
-    def fake_build_repo(**kwargs):
-        """Fake build_repo function to capture arguments passed to it."""
-        captured.update(kwargs)
-    monkeypatch.setattr(cli_module, "build_repo", fake_build_repo)
-    result = CliRunner().invoke(
-        hallmark,
-        [
-            "build",
-            "repositories",
-            "EHTC_TEST",
-            "--fmt",
-            "images/{source}.fits=science",
-            "--fmt",
-            "README.{format}=readme.tsv",
-            "--remote",
-            "origin=https://origin.test/data",
-            "--remote",
-            "mirror"])
-
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for build, got {result.exit_code}"
-    assert captured == {
-        "repo_path": Path("repositories/EHTC_TEST.hm"),
-        "dataset_name": "EHTC_TEST",
-        "fmt_entries": [
-            {"fmt": "images/{source}.fits", "db": "science.tsv"},
-            {"fmt": "README.{format}", "db": "readme.tsv"}],
-        "config_file": None,
-        "remotes": [
-            {"name": "origin", "url": "https://origin.test/data"},
-            {"name": "mirror"}],
-        "overwrite": False}, \
-        f"Expected captured arguments to match expected values, got: {captured}"
-    assert "Successfully built hallmark repository" in result.output, \
-        f"Expected success message in output, got: {result.output}"
-
-
-def test_build_cli_rejects_conflicting_format_sources(monkeypatch, tmp_path):
-    """
-    Test that the hallmark CLI 'build' command rejects conflicting format sources
-    when both --config-file and --fmt are provided. This test creates a temporary
-    config file and verifies that the build command fails with expected error message.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    config_path = tmp_path / "config.yml"
-    config_path.write_text("data: []\n", encoding="utf-8")
-    result = CliRunner().invoke(
-        hallmark,
-        [
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--config-file",
-            str(config_path),
-            "--fmt",
-            "{name}.fits=data"])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with \
-        conflicting format sources, got {result.exit_code}"
-    assert "Use only one of --config-file or --fmt" in result.output, \
-        f"Expected error message about conflicting format sources, got: {result.output}"
-
-
-def test_build_cli_rejects_malformed_fmt():
-    """
-    Test that the hallmark CLI 'build' command rejects malformed format entries
-    when the --fmt argument does not include a database suffix. This test verifies
-    that the build command fails with expected error message when a malformed format
-    entry is provided.
-    """
-    result = CliRunner().invoke(
-        hallmark,
-        ["build", "repositories", "EHTC_TEST", "--fmt", "missing-db"])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with \
-        malformed fmt, got {result.exit_code}"
-    assert "--fmt values must use FMT=DB" in result.output, \
-        f"Expected error message about malformed fmt, got: {result.output}"
-
-
-def test_build_cli_forwards_config_file_to_builder(monkeypatch, tmp_path):
-    """
-    Test that the hallmark CLI 'build' command forwards the --config-file argument
-    to the build_repo function. This test creates a temporary config file, monkeypatches
-    the build_repo function to capture the arguments passed to it, and verifies that
-    the config_file argument is correctly forwarded.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    config_path = tmp_path / "config.yml"
-    config_path.write_text(
-        yaml.safe_dump({
-                "data": [
-                    {"file": "README.md"},
-                    {"fmt": "{name}.fits", "db": "science.tsv"},],
-                "remote": [{"name": "origin", "url": "https://example.test"}]}
-            ),encoding="utf-8")
-    captured = {}
-    monkeypatch.setattr(
-        cli_module, "build_repo", lambda **kwargs: captured.update(kwargs))
-    result = CliRunner().invoke(
-        hallmark, [
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--config-file",
-            str(config_path)])
-
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for build, got {result.exit_code}"
-    assert captured["config_file"] == str(config_path), \
-        f"Expected config_file to be forwarded, got: {captured.get('config_file')}"
-    assert captured["fmt_entries"] is None, \
-        f"Expected fmt_entries to remain None, got: {captured['fmt_entries']}"
-    assert captured["remotes"] is None, f"Expected remotes to remain None when \
-        --remote is absent, got: {captured['remotes']}"
-
-
-def test_build_cli_remote_option_overrides_config_remotes(monkeypatch, tmp_path):
-    """
-    Test that the hallmark CLI 'build' command allows the --remote option to override
-    remote entries specified in the configuration file. This test creates a temporary
-    config file with a remote entry, monkeypatches the build_repo function to capture
-    the arguments passed to it, and verifies that the parsed values match the expected
-    values when the --remote option is provided.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    config_path = tmp_path / "config.yml"
-    config_path.write_text(
-        yaml.safe_dump({
-                "data": [{"fmt": "{name}.fits", "db": "science.tsv"}],
-                "remote": [{"name": "origin", "url": "https://old.test"}]}
-            ),encoding="utf-8")
-    captured = {}
-    monkeypatch.setattr(
-        cli_module, "build_repo", lambda **kwargs: captured.update(kwargs))
-    result = CliRunner().invoke(
-        hallmark, [
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--config-file",
-            str(config_path),
-            "--remote",
-            "mirror=https://new.test"])
-
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for build, got {result.exit_code}"
-    assert captured["config_file"] == str(config_path), \
-        f"Expected config_file to be forwarded, got: {captured.get('config_file')}"
-    assert captured["remotes"] == [
-        {"name": "mirror", "url": "https://new.test"}], f"Expected remotes to be \
-            overridden by --remote option, got: {captured['remotes']}"
-
-
-def test_build_cli_rejects_config_without_fmts(tmp_path):
-    """
-    Test that the hallmark CLI 'build' command rejects a configuration file that does
-    not contain any format entries. This test creates a temporary config file without
-    any format entries and verifies that the build command fails with the expected
-    error message.
-    Args:
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    config_path = tmp_path / "config.yml"
-    config_path.write_text("data:\n- file: README.md\n", encoding="utf-8")
-    result = CliRunner().invoke(
-        hallmark,
-        [
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--config-file",
-            str(config_path)])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with config \
-        without fmt, got {result.exit_code}"
-    assert "No fmt entries found" in result.output, \
-        f"Expected error message about missing fmt entries, got: {result.output}"
-
-
-@pytest.mark.parametrize(
-    "error, expected",
-    [
-        (RuntimeError("runtime failure"), "runtime failure"),
-        (ValueError("value failure"), "value failure"),
-        (FileNotFoundError("missing file"), "missing file"),
-        (GitError("git failure"), "git failure"),
-        (
-            requests.ConnectionError("offline"),
-            "Failed to reach dataset 'EHTC_TEST': offline")])
-def test_build_cli_translates_builder_errors(monkeypatch, error, expected):
-    """
-    Test that the hallmark CLI 'build' command translates various builder errors into
-    user-friendly error messages. This test monkeypatches the build_repo function to
-    raise different types of errors and verifies that the build command fails with the
-    expected error message.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        error: The error to be raised by the build_repo function.
-        expected: The expected error message to be found in the build command output.
-    """
-    def fail_build(**kwargs):
-        """Fake build_repo function that raises the specified error."""
-        raise error
-    monkeypatch.setattr(cli_module, "build_repo", fail_build)
-    result = CliRunner().invoke(
-        hallmark,
-        ["build", "repositories", "EHTC_TEST", "--fmt", "{name}.fits=data"])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with error \
-        {error}, got {result.exit_code}"
-    assert expected in result.output, \
-        f"Expected error message '{expected}' in output, got: {result.output}"
-
-
-def test_build_cli_forwards_overwrite(monkeypatch, tmp_path):
-    """
-    Test that the hallmark CLI 'build' command forwards the --overwrite option to the
-    build_repo function. This test monkeypatches the build_repo function to capture the
-    arguments passed to it and verifies that the overwrite argument is set to True when
-    the --overwrite option is provided.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    captured = {}
-    def fake_build_repo(**kwargs):
-        """Fake build_repo function to capture arguments passed to it."""
-        captured.update(kwargs)
-    monkeypatch.setattr("hallmark.cli.build_repo", fake_build_repo)
-    runner = CliRunner()
-    result = runner.invoke(
-        hallmark,[
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--fmt",
-            "data_{number}.txt=data.tsv",
-            "--overwrite"])
-
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for build with overwrite, got {result.exit_code}"
-    assert captured["overwrite"] is True, \
-        f"Expected overwrite to be True, got {captured['overwrite']}"
-
-
-@pytest.mark.parametrize(
-    "dataset_name",[
-        "../escape",
-        "nested/dataset",
-        "/absolute",
-        "C:/outside",
-        r"C:\outside",
-        "",
-        "."])
-def test_build_cli_rejects_unsafe_dataset_name(monkeypatch, tmp_path, dataset_name):
-    """
-    Test that the hallmark CLI 'build' command rejects unsafe dataset names that could
-    lead to directory traversal or other security issues. This test monkeypatches the
-    build_repo function to ensure it is not called and verifies that the build command
-    fails with the expected error message when an unsafe dataset name is provided.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-        dataset_name: The unsafe dataset name to be tested.
-    Raises:
-        AssertionError: If the build_repo function is called, which should not happen
-        for unsafe dataset names.
-    """
-    def unexpected_build(**_kwargs):
-        """Fake build_repo function that should not be called."""
-        raise AssertionError("build_repo should not be called")
-    monkeypatch.setattr(cli_module, "build_repo", unexpected_build)
-    result = CliRunner().invoke(
-        hallmark,[
-            "build",
-            str(tmp_path),
-            dataset_name,
-            "--fmt",
-            "data_{number}.txt=data.tsv"])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with unsafe \
-        dataset name, got {result.exit_code}"
-    assert "dataset name" in result.output, \
-        f"Expected error message about unsafe dataset name, got: {result.output}"
-
-
-@pytest.mark.parametrize(
-    "db_name",[
-        "../../outside",
-        "/absolute/data.tsv",
-        "nested/data.tsv",
-        r"..\outside.tsv",
-        "",
-        "."])
-def test_build_cli_rejects_unsafe_tsv_name(monkeypatch, tmp_path, db_name):
-    """
-    Test that the hallmark CLI 'build' command rejects unsafe TSV database name that
-    could lead to directory traversal or other security issues. This test monkeypatches
-    the build_repo function to ensure it is not called and verifies that the build
-    command fails with the expected error message when an unsafe TSV name is provided.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-        db_name: The unsafe TSV database name to be tested.
-    Raises:
-        AssertionError: If the build_repo function is called, which should not happen
-        for unsafe TSV names.
-    """
-    def unexpected_build(**_kwargs):
-        """Fake build_repo function that should not be called."""
-        raise AssertionError("build_repo should not be called")
-    monkeypatch.setattr(cli_module, "build_repo", unexpected_build)
-    result = CliRunner().invoke(
-        hallmark,[
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--fmt",
-            f"data_{{number}}.txt={db_name}"])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with unsafe \
-        TSV name, got {result.exit_code}"
-    assert "TSV database name" in result.output, \
-        f"Expected error message about unsafe TSV name, got: {result.output}"
-
-
-@pytest.mark.parametrize(
-    "contents, expected", [
-        ("- first\n- second\n", "YAML document must contain a mapping"),
-        ("data: [\n", "while parsing")])
-def test_build_cli_reports_invalid_config_file(tmp_path, contents, expected):
-    """
-    Test that the hallmark CLI 'build' command reports an error when the provided
-    configuration file is invalid or malformed. This test creates a temporary config
-    file with invalid contents and verifies that the build command fails with the
-    expected error message.
-    Args:
-     tmp_path: pytest fixture for creating a temporary directory.
-        contents: The invalid contents to be written to the config file.
-    """
-    config_path = tmp_path / "config.yml"
-    config_path.write_text(contents, encoding="utf-8")
-    result = CliRunner().invoke(
-        hallmark,
-        ["build", str(tmp_path), "EHTC_TEST", "--config-file", str(config_path)])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with invalid \
-        config file, got {result.exit_code}"
-    assert expected in result.output, \
-        f"Expected error message fragment {expected!r}, got: {result.output}"
-
-
-def test_build_cli_forwards_config_directory_to_builder(monkeypatch, tmp_path):
-    """
-    Test that the hallmark CLI 'build' command forwards a directory passed via
-    --config-file to build_repo unchanged, letting the builder resolve config.yml.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    config_dir = tmp_path / "source.hm"
-    config_dir.mkdir()
-    captured = {}
-    monkeypatch.setattr(
-        cli_module, "build_repo", lambda **kwargs: captured.update(kwargs))
-    result = CliRunner().invoke(
-        hallmark, [
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--config-file",
-            str(config_dir)])
-
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for build, got {result.exit_code}"
-    assert captured["config_file"] == str(config_dir), f"Expected config directory path\
-          to be forwarded, got: {captured.get('config_file')}"
-    assert captured["fmt_entries"] is None, \
-        f"Expected fmt_entries to remain None, got: {captured['fmt_entries']}"
-
-
-def test_build_cli_remote_name_only_with_config_file(monkeypatch, tmp_path):
-    """
-    Test that --remote NAME (without URL) is forwarded as a named remote when
-    --config-file is also provided.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    config_path = tmp_path / "config.yml"
-    config_path.write_text(
-        yaml.safe_dump(
-            {"data": [{"fmt": "{name}.fits", "db": "science.tsv"}]}), encoding="utf-8")
-    captured = {}
-    monkeypatch.setattr(
-        cli_module, "build_repo", lambda **kwargs: captured.update(kwargs))
-    result = CliRunner().invoke(
-        hallmark, [
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--config-file",
-            str(config_path),
-            "--remote",
-            "mirror"])
-
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for build, got {result.exit_code}"
-    assert captured["config_file"] == str(config_path), \
-        f"Expected config_file to be forwarded, got: {captured.get('config_file')}"
-    assert captured["remotes"] == [{"name": "mirror"}], \
-        f"Expected name-only remote to be forwarded, got: {captured['remotes']}"
-
-
-def test_build_cli_reports_missing_config_yml_in_directory(tmp_path):
-    """
-    Test that build reports a clear error when --config-file points to a directory
-    that does not contain config.yml.
-    Args:
-        tmp_path: pytest fixture for creating a temporary directory.
-    """
-    config_dir = tmp_path / "missing-config.hm"
-    config_dir.mkdir()
-    result = CliRunner().invoke(
-        hallmark, [
-            "build",
-            str(tmp_path),
-            "EHTC_TEST",
-            "--config-file",
-            str(config_dir)])
-
-    assert result.exit_code != 0, f"Expected non-zero exit code for build with missing \
-        config.yml in directory, got {result.exit_code}"
-    assert "Config file does not exist" in result.output, \
-        f"Expected missing config file error, got: {result.output}"
-
 
 ### download tests ###
 
 @pytest.mark.parametrize(
     "arguments, message",
     [
-        (["download"], "Provide one or more file paths, --tsv, or --all"),
+        (["download"],
+         "Provide file paths, --tsv, --all, --source, --filter, or --fmt"),
         (["download", "file.dat", "--all"], "--all cannot be combined"),
         (["download", "--tsv", "data", "--all"], "--all cannot be combined")])
 def test_download_cli_rejects_invalid_selection_combinations(
@@ -1236,272 +1166,480 @@ def test_download_cli_rejects_nonpositive_worker_count(monkeypatch):
 
 
 def test_download_cli_dry_run_limits_preview(monkeypatch):
-    """
-    Test that the hallmark CLI 'download' command in dry-run mode limits the preview
-    of selected files to the first 20 files. This test monkeypatches the repository
-    installation and the selection function to simulate a selection of 23 files, and
-    verifies that the download command in dry-run mode outputs only the first 20 files
-    and indicates that there are more files selected.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    Raises:
-        AssertionError: If the download function is called during the dry-run, which
-        should not happen.
-    """
-    _install_repo(monkeypatch)
-    selected = _selection(23)
-    monkeypatch.setattr(
-        cli_module, "select_download_files", lambda *args, **kwargs: selected)
-    def should_not_download(*args, **kwargs):
-        """Simulate a dry-run by raising an AssertionError if download is attempted."""
-        raise AssertionError("dry-run must not download")
-    monkeypatch.setattr(cli_module, "download_remote_data", should_not_download)
-    result = CliRunner().invoke(hallmark, ["download", "--all", "--dry-run"])
+    repo = _install_repo(monkeypatch)
+    plan = _download_plan(23)
+    repo.plan_download = lambda *args, **kwargs: plan
 
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for dry-run download, got {result.exit_code}"
-    assert "Selected 23 file(s)" in result.output, \
-        f"Expected message about 23 selected files, got: {result.output}"
-    assert "file-000.dat" in result.output, \
-        f"Expected first selected file in output, got: {result.output}"
-    assert "file-019.dat" in result.output, \
-        f"Expected 20th selected file in output, got: {result.output}"
-    assert "file-020.dat" not in result.output, \
-        f"Expected 21st selected file not in output, got: {result.output}"
-    assert "... 3 more file(s)" in result.output, \
-        f"Expected message about 3 more files, got: {result.output}"
+    def reject_download(*args, **kwargs):
+        raise AssertionError("dry-run must not download")
+
+    repo.download = reject_download
+    result = CliRunner().invoke(hallmark, ["download", "--all", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "23 file(s)" in result.output
+    assert "8 bytes known; 22 file(s) with unknown size" in result.output
+    assert "estimated duration" not in result.output
+    assert "Source: https://example.test/data/" in result.output
+    assert f"Destination: {plan.output_path}" in result.output
+    assert "file-000.dat" in result.output
+    assert "file-019.dat" in result.output
+    assert "file-020.dat" not in result.output
+    assert "... 3 more file(s)" in result.output
+    assert "Download these files?" not in result.output
 
 
 def test_download_cli_reports_empty_selection(monkeypatch):
-    """
-    Test that the hallmark CLI 'download' command reports an empty selection when no
-    files are selected for download. This test monkeypatches the repository installation
-    and the selection function to simulate an empty selection, and verifies that the
-    download command outputs the expected message indicating that no files were selected
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    """
     _install_repo(monkeypatch)
-    monkeypatch.setattr(
-        cli_module, "select_download_files", lambda *args, **kwargs: [])
     result = CliRunner().invoke(hallmark, ["download", "--all"])
-
-    assert result.exit_code == 0, f"Expected exit code 0 for download with empty \
-        selection, got {result.exit_code}"
-    assert "No files selected for download." in result.output, \
-        f"Expected message about no files selected, got: {result.output}"
+    assert result.exit_code == 0, result.output
+    assert "No files selected for download." in result.output
+    assert "Download these files?" not in result.output
 
 
 def test_download_cli_passes_selection_and_options_to_downloader(monkeypatch):
-    """
-    Test that the hallmark CLI 'download' command passes the selected files and options
-    to the downloader function. This test monkeypatches the repository installation,
-    the selection function, and the downloader function to capture the arguments passed
-    to them, and verifies that the download command outputs the expected success message
-    and that the captured arguments match the expected values.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    """
     repo = _install_repo(monkeypatch)
-    selected = [(Path("nested/file.dat"), "abc")]
+    plan = _download_plan(1)
     captured = {}
-    def fake_select(actual_repo, **kwargs):
-        """Fake selection function to capture arguments passed to it."""
-        captured["select"] = (actual_repo, kwargs)
-        return selected
 
-    def fake_download(actual_repo, output_path, **kwargs):
-        """Fake downloader function to capture arguments passed to it."""
-        captured["download"] = (actual_repo, output_path, kwargs)
-        return {
-            "succeeded": 1,
-            "failed": 0,
-            "total_bytes": 1024 * 1024,
-            "errors": []}
-    monkeypatch.setattr(cli_module, "select_download_files", fake_select)
-    monkeypatch.setattr(cli_module, "download_remote_data", fake_download)
-    result = CliRunner().invoke(
-        hallmark,
-        [
-            "download",
-            "nested/file.dat",
-            "--remote",
-            "mirror",
-            "--max-workers",
-            "2",
-            "--yes"])
+    def fake_plan(output, **kwargs):
+        captured["plan"] = (output, kwargs)
+        return plan
 
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for download, got {result.exit_code}"
-    assert "Successfully downloaded 1 files (1.0 MB)" in result.output, \
-        f"Expected success message in output, got: {result.output}"
-    assert captured["select"] == (
-        repo,
-        {"file_paths": ("nested/file.dat",), "tsv_names": (), "all_files": False}), \
-        f"Expected captured selection arguments to match expected values, \
-            got: {captured['select']}"
-    assert captured["download"] == (
-        repo,
-        Path("worktree"),
-        {
-            "max_workers": 2,
-            "show_progress": True,
-            "selected_files": selected,
-            "remote_name": "mirror"}), f"Expected captured download arguments to match \
-                expected values, got: {captured['download']}"
+    def fake_download(actual_plan, **kwargs):
+        captured["download"] = (actual_plan, kwargs)
+        return {"succeeded": 1, "failed": 0, "total_bytes": 1024 * 1024,
+                "errors": []}
+
+    repo.plan_download = fake_plan
+    repo.download = fake_download
+    result = CliRunner().invoke(hallmark, [
+        "download", "nested/file.dat", "--remote", "mirror", "--max-workers", "2",
+        "--filter", "**/*.dat", "--fmt", "nested/{name}.dat"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert "Successfully downloaded 1 files (1.0 MB)" in result.output
+    assert captured["plan"] == (None, {
+        "file_paths": ("nested/file.dat",), "tsv_names": (), "all_files": False,
+        "filter": ("**/*.dat",), "fmt": "nested/{name}.dat", "remote_name": "mirror",
+        "sources": None})
+    assert captured["download"][0] is plan
+    assert captured["download"][1] == {
+        "max_workers": 2, "progress": True, "approved": True}
 
 
 def test_download_cli_allows_explicit_output_for_bare_repository(monkeypatch):
-    """
-    Test that the hallmark CLI 'download' command allows an explicit output path to be
-    specified when the repository is bare (i.e., has no worktree). This test
-    monkeypatches the repository installation to simulate a bare repository and verifies
-    the download command completes successfully when an explicit output path is provided
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    """
     _install_repo(monkeypatch, worktree=None)
-    monkeypatch.setattr(
-        cli_module, "select_download_files", lambda *args, **kwargs: [])
-
-    result = CliRunner().invoke(
-        hallmark, ["download", "--all", "--output", "downloads", "--dry-run"])
-
-    assert result.exit_code == 0, f"Expected exit code 0 for download with explicit \
-        output, got {result.exit_code}"
-    assert "for downloads" in result.output, \
-        f"Expected message about output path, got: {result.output}"
+    result = CliRunner().invoke(hallmark, [
+        "download", "--all", "--output", "downloads", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert f"Destination: {Path('downloads').absolute()}" in result.output
 
 
 def test_download_cli_converts_selection_errors_to_click_errors(monkeypatch):
-    """
-    Test that the CLI 'download' command converts selection errors to click errors.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    Raises:
-        AssertionError: If the download function is called during the selection error,
-        which should not happen.
-    """
-    _install_repo(monkeypatch)
-    def fail_selection(*args, **kwargs):
-        """Simulate a selection error by raising a DownloadError."""
-        raise DownloadError("bad selection")
-    monkeypatch.setattr(cli_module, "select_download_files", fail_selection)
-    result = CliRunner().invoke(hallmark, ["download", "--tsv", "missing"])
+    repo = _install_repo(monkeypatch)
 
-    assert result.exit_code != 0, f"Expected non-zero exit code for download with \
-        selection error, got {result.exit_code}"
-    assert "Error: bad selection" in result.output, \
-        f"Expected error message about selection error, got: {result.output}"
+    def fail_plan(*args, **kwargs):
+        raise DownloadError("bad selection")
+
+    repo.plan_download = fail_plan
+    result = CliRunner().invoke(hallmark, ["download", "--tsv", "missing"])
+    assert result.exit_code != 0
+    assert "Error: bad selection" in result.output
 
 
 def test_download_cli_reports_only_first_ten_errors(monkeypatch):
+    repo = _install_repo(monkeypatch)
+    repo.plan_download = lambda *args, **kwargs: _download_plan(14)
+    repo.download = lambda *args, **kwargs: {
+        "succeeded": 2, "failed": 12, "total_bytes": 0,
+        "errors": [f"failure-{index}" for index in range(12)]}
+    result = CliRunner().invoke(hallmark, ["download", "--all"], input="y\n")
+    assert result.exit_code != 0
+    assert "2 succeeded, 12 failed" in result.output
+    assert "failure-0" in result.output
+    assert "failure-9" in result.output
+    assert "failure-10" not in result.output
+    assert "... 2 more error(s)" in result.output
+    assert "Failed to download 12 file(s)" in result.output
+
+
+@pytest.mark.parametrize("count", [1, 100])
+@pytest.mark.parametrize("answer", ["n\n", "", "\n"])
+def test_download_cli_requires_affirmative_approval(
+        monkeypatch, count, answer):
+    repo = _install_repo(monkeypatch)
+    repo.plan_download = lambda *args, **kwargs: _download_plan(count)
+
+    def reject_download(*args, **kwargs):
+        raise AssertionError("rejected or absent approval must not download")
+
+    repo.download = reject_download
+    args = ["download", "--all"]
+    result = CliRunner().invoke(hallmark, args, input=answer)
+    assert f"{count} file(s)" in result.output
+    assert "Download these files? [y/N]" in result.output
+    # Click 8.1 reads exhausted input as an empty line, which declines.
+    if answer == "" and _CLICK_RUNNER_SIGNALS_EOF:
+        assert result.exit_code == 1
+        assert "Aborted!" in result.output
+    else:
+        assert result.exit_code == 0
+        assert "Skipped download." in result.output
+
+
+def test_clone_cli_no_download_copies_metadata_only(monkeypatch, tmp_path):
+    source = _local_cli_catalog(tmp_path / "source")
+
+    def reject_download(*args, **kwargs):
+        raise AssertionError("catalog-only clone must not plan or download payloads")
+
+    monkeypatch.setattr(Repo, "plan_download", reject_download)
+    monkeypatch.setattr(Repo, "download", reject_download)
+    target = tmp_path / "target"
+    result = CliRunner().invoke(hallmark, [
+        "clone", str(source.dothm.path), str(target), "--no-download"])
+    assert result.exit_code == 0, result.output
+    assert (target / ".hm/data.tsv").is_file()
+    assert not (target / "tiny.fits").exists()
+    assert "Download these files?" not in result.output
+
+
+@pytest.mark.parametrize("during_clone", [False, True])
+@pytest.mark.parametrize("answer", ["y\n", "n\n", "\n", ""])
+def test_cli_downloads_only_approved_selected_payload(
+        monkeypatch, tmp_path, during_clone, answer):
+    from mock_server import MockServer
+
+    source = _local_cli_catalog(tmp_path / "source")
+    server = MockServer("https://example.test/data/")
+    server.add_file("tiny.fits", b"fits")
+    server.add_file("other.txt", b"notes")
+    requests_made = []
+    original_get = server.get
+
+    def capture_get(url, **kwargs):
+        requests_made.append(url)
+        return original_get(url, **kwargs)
+
+    server.get = capture_get
+    monkeypatch.setattr(requests, "Session", lambda: server)
+    if during_clone:
+        target = tmp_path / "target"
+        arguments = ["clone", str(source.dothm.path), str(target),
+                     "--filter", "*.fits"]
+    else:
+        target = source.worktree
+        monkeypatch.chdir(target)
+        arguments = ["download", "--filter", "*.fits"]
+    result = CliRunner().invoke(hallmark, arguments, input=answer)
+    assert "1 file(s); 4 bytes" in result.output
+    assert "Download these files? [y/N]" in result.output
+    assert "Source: https://example.test/data/" in result.output
+    # Click 8.1 (the newest for Python 3.9) reads exhausted CliRunner input
+    # as an empty line instead of end of input, so "" acts like "\n" there.
+    if answer == "" and not _CLICK_RUNNER_SIGNALS_EOF:
+        answer = "\n"
+    if answer == "y\n":
+        assert result.exit_code == 0, result.output
+        assert requests_made == ["https://example.test/data/tiny.fits"]
+        assert (target / "tiny.fits").read_bytes() == b"fits"
+    else:
+        if answer in {"n\n", "\n"}:
+            assert result.exit_code == 0, result.output
+            assert (target / ".hm/data.tsv").is_file()
+            if not during_clone:
+                assert "Skipped download." in result.output
+        else:
+            assert result.exit_code != 0
+        assert requests_made == []
+        assert not (target / "tiny.fits").exists()
+    assert not (target / "other.txt").exists()
+
+
+@pytest.mark.parametrize("arguments", [
+    ["--no-download", "--filter", "*.fits"],
+    ["--no-download", "--fmt", "{name}.fits"],
+    ["--fmt", "{name:invalid}"],
+])
+def test_clone_cli_rejects_invalid_selection_before_source_access(
+        monkeypatch, arguments):
+    def fail(*args, **kwargs):
+        raise AssertionError("Invalid selection must fail before cloning")
+
+    monkeypatch.setattr(Repo, "clone", fail)
+    result = CliRunner().invoke(hallmark, ["clone", "source", "target", *arguments])
+    assert result.exit_code != 0
+    assert "Error:" in result.output
+
+
+def test_set_config_cli_persists_backend_options(monkeypatch, tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    options = tmp_path / "backend.yml"
+    options.write_text("collection: [release-1, release-2]\n")
+    monkeypatch.chdir(repo.worktree)
+    result = CliRunner().invoke(hallmark, [
+        "set-config", "--remote-url", "https://example.test/data/",
+        "--remote-backend", "http", "--remote-backend-options", str(options)])
+    assert result.exit_code == 0, result.output
+    remote = Repo(repo.worktree).state.config["remote"]
+    assert remote["backend"] == "http"
+    assert remote["backend_options"] == {"collection": ["release-1", "release-2"]}
+
+
+@pytest.mark.parametrize("answer", ["y\n", "n\n", "\n", ""])
+def test_add_then_download_requires_confirmation(monkeypatch, tmp_path, answer):
+    from hallmark.transport import OperationContext
+    from hallmark.transport.base import RemoteObjectMissing
+    from mock_server import MockServer
+
+    def metadata(context, path, **_):
+        if path == "":
+            return '<h1>Index of data</h1><a href="a.fits">a.fits</a>'
+        raise RemoteObjectMissing("Missing metadata")
+
+    server = MockServer("https://example.test/data/")
+    server.add_file("a.fits", b"fits")
+    monkeypatch.setattr(OperationContext, "read_text", metadata)
+    monkeypatch.setattr(requests, "Session", lambda: server)
+    destination = tmp_path / "target"
+    runner = CliRunner()
+    assert runner.invoke(hallmark, ["init", str(destination)]).exit_code == 0
+    monkeypatch.chdir(destination)
+    result = runner.invoke(hallmark, ["add", "https://example.test/data/"])
+    assert result.exit_code == 0, result.output
+    assert not (destination / "a.fits").exists()
+    result = runner.invoke(hallmark, ["download", "--all"], input=answer)
+    assert "Download these files? [y/N]" in result.output
+    assert Repo(destination).state.data["path"].tolist() == ["a.fits"]
+    assert (destination / "a.fits").exists() == (answer == "y\n")
+    if answer == "" and _CLICK_RUNNER_SIGNALS_EOF:
+        assert result.exit_code != 0
+    else:
+        assert result.exit_code == 0, result.output
+        if answer != "y\n":
+            assert "Skipped download." in result.output
+
+
+# Staging-specific coverage from sam/add-restore. Existing tests above remain.
+
+def test_cli_add_dot_and_explicit_paths():
     """
-    Test that the hallmark CLI 'download' command reports only the first ten errors
-    when there are more than ten failed downloads. This test monkeypatches the repo
-    installation, the selection function, and the downloader function to simulate a
-    scenario with 12 failed downloads, and verifies that the download command outputs
-    only the first ten errors and indicates that there are more errors.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
+    Test the hallmark CLI 'add' command with '.' and explicit paths.
+    This test initializes a hallmark repository, adds files using both '.'
+    and explicit paths, and verifies the behavior of the add command.
     """
-    _install_repo(monkeypatch)
-    monkeypatch.setattr(
-        cli_module,
-        "select_download_files",
-        lambda *args, **kwargs: [(Path("file.dat"), None)])
-    errors = [f"failure-{index}" for index in range(12)]
-    monkeypatch.setattr(
-        cli_module,
-        "download_remote_data",
-        lambda *args, **kwargs: {
-            "succeeded": 2,
-            "failed": 12,
-            "total_bytes": 0,
-            "errors": errors})
-    result = CliRunner().invoke(hallmark, ["download", "file.dat", "--yes"])
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            Path("a0_i0.h5").write_text("a0_i0.h5\n", encoding="utf-8")
+            Path("a0_i30.h5").write_text("a0_i30.h5\n", encoding="utf-8")
 
-    assert result.exit_code != 0, f"Expected non-zero exit code for download with \
-        multiple errors, got {result.exit_code}"
-    assert "2 succeeded, 12 failed" in result.output, \
-        f"Expected summary of succeeded and failed downloads, got: {result.output}"
-    assert "failure-0" in result.output, \
-        f"Expected first error in output, got: {result.output}"
-    assert "failure-9" in result.output, \
-        f"Expected tenth error in output, got: {result.output}"
-    assert "failure-10" not in result.output, \
-        f"Expected eleventh error not in output, got: {result.output}"
-    assert "... 2 more error(s)" in result.output, \
-        f"Expected message about additional errors, got: {result.output}"
-    assert "Failed to download 12 file(s)" in result.output, \
-        f"Expected summary of failed downloads, got: {result.output}"
+            result = runner.invoke(hallmark, ["add", "a{a}_i{i}.h5"])
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for add, got {result.exit_code}"
+
+            Path("a0_i0.h5").unlink()
+            Path("a1_i45.h5").write_text("a1_i45.h5\n", encoding="utf-8")
+            result = runner.invoke(hallmark, ["add", "."])
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for add with '.', got {result.exit_code}"
+
+            catalog = Repo(".").state.data
+            assert catalog["path"].tolist() == ["a0_i30.h5", "a1_i45.h5"]
+            assert catalog["a"].tolist() == ["0", "1"]
+            assert catalog["i"].tolist() == ["30", "45"]
+
+            Path("top1.h5").write_text("top1.h5\n", encoding="utf-8")
+            Path("top2.h5").write_text("top2.h5\n", encoding="utf-8")
+            result = runner.invoke(hallmark, ["add", "top1.h5", "top2.h5"])
+            assert result.exit_code != 0, f"Expected non-zero exit code for add with \
+                explicit paths, got {result.exit_code}"
+            assert "file does not match branch format 'a{a}_i{i}.h5': 'top1.h5'" \
+                in result.output
 
 
-def test_download_cli_prompts_for_bulk_selection(monkeypatch):
+def test_cli_set_config_and_add_dot():
     """
-    Test that the hallmark CLI 'download' command prompts for confirmation when a bulk
-    selection of files is made. This test monkeypatches the repository installation,
-    the selection function, and the downloader function to simulate a bulk selection,
-    and verifies that the download command prompts for confirmation and aborts when
-    the user responds with 'n'.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    Raises:
-        AssertionError: If the download function is called during the aborted selection,
-        which should not happen.
+    Test the hallmark CLI 'set-config' command and subsequent 'add' command.
+    This test initializes a hallmark repository, sets configuration options, adds files,
+    and verifies that the configuration is correctly updated and that the files are
+    added to the repository.
     """
-    _install_repo(monkeypatch)
-    selected = _selection(BULK_DOWNLOAD_WARNING_FILE_COUNT)
-    monkeypatch.setattr(
-        cli_module, "select_download_files", lambda *args, **kwargs: selected)
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        runner.invoke(hallmark, ["init", "repo"])
+        with use_working_directory("repo"):
+            result = runner.invoke(
+                hallmark,
+                [
+                    "set-config",
+                    "--fmt", "b{a}_i{i}.h5",
+                    "--remote-name", "origin",
+                    "--remote-url", "https://example.com/path",
+                    "--encoding", r"aspin=m([0-9]+(\.[0-9]+)?|\.[0-9]+)",
+                ],
+            )
+            assert result.exit_code == 0, f"Expected exit code 0 for set-config, \
+                got {result.exit_code}"
+            assert "Updated hallmark config." in result.output, \
+                f"Expected config update message, got: {result.output}"
 
-    def should_not_download(*args, **kwargs):
-        """Simulate an aborted selection by raising an AssertionError."""
-        raise AssertionError("aborted selection must not download")
-    monkeypatch.setattr(cli_module, "download_remote_data", should_not_download)
-    result = CliRunner().invoke(
-        hallmark, ["download", "--all"], input="n\n")
+            Path("b0_i0.h5").write_text("b0_i0.h5\n", encoding="utf-8")
+            Path("b0_i30.h5").write_text("b0_i30.h5\n", encoding="utf-8")
+            result = runner.invoke(hallmark, ["add", "."])
+            assert result.exit_code == 0, \
+                f"Expected exit code 0 for add, got {result.exit_code}"
 
-    assert result.exit_code != 0, f"Expected non-zero exit code for download with \
-        aborted selection, got {result.exit_code}"
-    assert (
-        f"Selected {BULK_DOWNLOAD_WARNING_FILE_COUNT} files for download" in
-        result.output), f"Expected message about bulk selection, got: {result.output}"
-    assert "Continue? [y/N]" in result.output, \
-        f"Expected prompt for confirmation, got: {result.output}"
-    assert "Aborted!" in result.output, \
-        f"Expected message about aborted download, got: {result.output}"
+            catalog = Repo(".").state.data
+            assert list(catalog.columns) == ["sha1", "path", "a", "i"]
+            assert catalog["path"].tolist() == ["b0_i0.h5", "b0_i30.h5"]
+            assert catalog["a"].tolist() == ["0", "0"]
+            assert catalog["i"].tolist() == ["0", "30"]
+
+            config = Path(".hm/config.yml").read_text(encoding="utf-8")
+            assert "fmt: b{a}_i{i}.h5" in config, "Expected fmt entry in config"
+            assert "name: origin" in config, "Expected remote name in config"
+            assert "url: https://example.com/path" in config, \
+                "Expected remote URL in config"
+            assert r"aspin: m([0-9]+(\.[0-9]+)?|\.[0-9]+)" in config, \
+                "Expected encoding regex in config"
 
 
-def test_download_cli_yes_skips_bulk_prompt(monkeypatch):
-    """
-    Test that the hallmark CLI 'download' command skips the bulk selection prompt when
-    the --yes option is provided. This test monkeypatches the repository installation,
-    the selection function, and the downloader function to simulate a bulk selection,
-    and verifies that the download command completes successfully without prompting for
-    confirmation when the --yes option is used.
-    Args:
-        monkeypatch: pytest fixture for monkeypatching functions and attributes.
-    """
-    _install_repo(monkeypatch)
-    selected = _selection(BULK_DOWNLOAD_WARNING_FILE_COUNT)
-    called = {"download": False}
-    monkeypatch.setattr(
-        cli_module, "select_download_files", lambda *args, **kwargs: selected)
-    def fake_download(*args, **kwargs):
-        """Fake downloader function to simulate a successful download."""
-        called["download"] = True
-        return {
-            "succeeded": len(selected),
-            "failed": 0,
-            "total_bytes": 0,
-            "errors": []}
-    monkeypatch.setattr(cli_module, "download_remote_data", fake_download)
-    result = CliRunner().invoke(hallmark, ["download", "--all", "--yes"])
+def test_user_errors_are_reported_without_a_traceback(tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path / "repo")
+    monkeypatch.chdir(repo.worktree)
+    (repo.dothm.path / "config.yml").write_text("data: [unclosed\n")
+    result = CliRunner().invoke(hallmark, ["status"])
+    assert result.exit_code == 1
+    assert result.output.startswith("Error: Failed to open hallmark repository:")
+    assert isinstance(result.exception, SystemExit)
 
-    assert result.exit_code == 0, \
-        f"Expected exit code 0 for download with --yes, got {result.exit_code}"
-    assert called["download"], \
-        "Expected download function to be called with --yes, but it was not"
-    assert "Continue?" not in result.output, \
-        f"Expected no prompt for confirmation with --yes, got: {result.output}"
+    (repo.dothm.path / "config.yml").write_text("data: []\n")
+
+    def full_disk(self, message, allow_empty=False):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Repo, "commit", full_disk)
+    result = CliRunner().invoke(hallmark, ["commit", "-m", "Full"])
+    assert result.exit_code == 1
+    assert "No space left on device" in result.output
+    assert isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.parametrize("command", sorted(hallmark.commands))
+def test_subcommand_help_works_outside_a_repository(tmp_path, monkeypatch, command):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(hallmark, [command, "--help"])
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith(f"Usage: hm {command}"), result.output
+
+
+def test_version_works_outside_a_repository(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(hallmark, ["--version"])
+    assert result.exit_code == 0, result.output
+    assert "version" in result.output
+
+
+def test_commands_report_a_missing_repository_when_they_run(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(hallmark, ["status"])
+    assert result.exit_code == 1
+    assert result.output.startswith("Error: Failed to open hallmark repository:")
+
+
+@pytest.mark.parametrize("fmt", ["data/a_{}/b.txt", "data/a_{}/b_{b:d}.txt"])
+def test_cli_add_unnamed_field_is_one_error_line(tmp_path, monkeypatch, fmt):
+    repo = Repo.init(tmp_path / "repo")
+    monkeypatch.chdir(repo.worktree)
+    Path("data/a_1").mkdir(parents=True)
+    Path("data/a_1/b_10.txt").write_text("b_10\n", encoding="utf-8")
+
+    result = CliRunner().invoke(hallmark, ["add", fmt])
+
+    assert result.exit_code == 1
+    assert result.output == (
+        f"Error: Format fields need names, as in {{run}}; {fmt!r} has an "
+        "empty field\n")
+    assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize("fmt,matched,untracked", [
+    ("a_{a:d}.txt", ["a_1.txt"], ["a_x.txt"]),
+    ("run{run}/run{run}_{run_id}.h5", ["run1/run1_a.h5", "run2/run2_b.h5"], []),
+])
+def test_cli_add_pattern_then_dot_changes_nothing(
+        tmp_path, monkeypatch, fmt, matched, untracked):
+    repo = Repo.init(tmp_path / "repo")
+    monkeypatch.chdir(repo.worktree)
+    for name in [*matched, *untracked]:
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).write_text(f"{name}\n", encoding="utf-8")
+    runner = CliRunner()
+
+    result = runner.invoke(hallmark, ["add", fmt])
+    skipped = "".join(f"  {name}\n" for name in untracked)
+    assert result.output == (
+        "Changes to be committed\n" + "".join(f"{name}\n" for name in matched)
+        + (f"Skipped files that do not match the branch pattern:\n{skipped}"
+           if untracked else ""))
+    assert runner.invoke(hallmark, ["commit", "-m", "First"]).exit_code == 0
+    assert runner.invoke(hallmark, ["add", "."]).exit_code == 0
+
+    status = runner.invoke(hallmark, ["status"]).output
+    # A file that does not fit the pattern stays untracked, as hm add . leaves it
+    assert status == "On branch main\n\n" + (
+        f"Untracked files:\n{skipped}" if untracked
+        else "nothing to commit, working tree clean\n")
+
+
+def test_cli_add_lists_only_files_that_differ_from_the_last_commit(
+        tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path / "repo")
+    monkeypatch.chdir(repo.worktree)
+    for name in ("a.txt", "b.txt"):
+        Path(name).write_text(f"{name}\n", encoding="utf-8")
+    runner = CliRunner()
+    assert runner.invoke(hallmark, ["add", "{name}.txt"]).output == (
+        "Changes to be committed\na.txt\nb.txt\n")
+    assert runner.invoke(hallmark, ["commit", "-m", "First"]).exit_code == 0
+
+    unchanged = "matched file(s) unchanged since the last commit\n"
+    assert runner.invoke(hallmark, ["add", "."]).output == f"2 {unchanged}"
+    Path("b.txt").write_text("edited\n", encoding="utf-8")
+    Path("c.txt").write_text("c.txt\n", encoding="utf-8")
+    expected = f"Changes to be committed\nb.txt\nc.txt\n1 {unchanged}"
+    assert runner.invoke(hallmark, ["add", "."]).output == expected
+    # a staged file is still a change to be committed when it is added again
+    assert runner.invoke(hallmark, ["add", "."]).output == expected
+    assert runner.invoke(hallmark, ["add", "a.txt", "c.txt"]).output == (
+        f"Changes to be committed\nc.txt\n1 {unchanged}")
+    assert runner.invoke(hallmark, ["commit", "-m", "Second"]).exit_code == 0
+
+    # a file gone from the folder leaves the catalog, which is a change too
+    Path("b.txt").unlink()
+    assert runner.invoke(hallmark, ["add", "."]).output == (
+        f"Changes to be committed\ndeleted: b.txt\n2 {unchanged}")
+    # with every file gone nothing matches, and the deletions are still named
+    Path("a.txt").unlink()
+    Path("c.txt").unlink()
+    assert runner.invoke(hallmark, ["add", "."]).output == (
+        "No files matched the format string.\nChanges to be committed\n"
+        "deleted: a.txt\ndeleted: b.txt\ndeleted: c.txt\n")
+    assert runner.invoke(hallmark, ["commit", "-m", "Gone"]).exit_code == 0
+    assert Repo(repo.worktree).state.data.empty
+
+
+def test_cli_add_lists_ten_unmatched_files(tmp_path, monkeypatch):
+    repo = Repo.init(tmp_path / "repo")
+    monkeypatch.chdir(repo.worktree)
+    names = ["a_1.txt", *(f"a_x{index:02d}.txt" for index in range(12))]
+    for name in names:
+        Path(name).write_text(f"{name}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(hallmark, ["add", "a_{a:d}.txt"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.split(
+        "Skipped files that do not match the branch pattern:\n")[1] == (
+        "".join(f"  {name}\n" for name in names[1:11]) + "  ... and 2 more\n")
