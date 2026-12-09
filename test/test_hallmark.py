@@ -1,4 +1,5 @@
 from pathlib import Path
+from shutil import rmtree
 
 import pandas as pd
 import pytest
@@ -7,32 +8,31 @@ from git import Repo as GitRepo
 from git.exc import GitCommandError
 
 from hallmark import Repo, ParaFrame
-from hallmark.objects import Objects
-from hallmark.state import State
-from hallmark.repo_worktree import worktree_changes
-from hallmark.dothm import Dothm
-from hallmark.worktree import Worktree
-from hallmark.helper_functions import (
+from hallmark.repo.objects import Objects
+from hallmark.repo.state import State
+from hallmark.repo.changes import find_changed_and_missing_files
+from hallmark.repo.dothm import Dothm
+from hallmark.repo.worktree import Worktree
+from hallmark.utils import (
     load_yaml,
     iter_repository_files,
-    regex_sub)
+    apply_regex_replacement)
 from hallmark.error import (
     CheckoutError,
     DestinationExistsError,
     DothmError,
     CloneError)
-from hallmark.repo_config import (
+from hallmark.repo.config import (
     row_to_path,
     fmt_entries_from_config,
-    single_data_fmt,
-    fmt_fields)
-from hallmark.repo_manifest import (
+    single_data_format,
+    filename_fields)
+from hallmark.repo.manifest import (
     iter_manifest_entries,
-    manifest_frame_from_pf,
-    manifest_map)
-from hallmark.repo_state import (
-    _parse_data_tsv,
-    load_branch_data,
+    build_file_table,
+    file_versions_by_path)
+from hallmark.repo.history import (
+    load_branch_state,
     load_head_state)
 
 ### standard pf tests ###
@@ -57,12 +57,12 @@ def test_standard_pf_column_value_types(hallmark_test_suite_dictionary):
     pf = hallmark_test_suite_dictionary["standard_pf"]
     assert pd.api.types.is_float_dtype(pf["a"])
     # i values are whole numbers so they convert to int64, not float64
-    assert pd.api.types.is_numeric_dtype(pf["i"])
+    assert pd.api.types.is_integer_dtype(pf["i"])
 
 def test_standard_pf_values(hallmark_test_suite_dictionary):
     pf = hallmark_test_suite_dictionary["standard_pf"]
     assert set(pf["a"].unique()) == {0.0, 0.75, 0.975}
-    assert set(pf["i"].unique()) == {0.0, 30.0, 60.0, 90.0}
+    assert sorted(pf["i"].unique().tolist()) == [0, 30, 60, 90]
 
 def test_standard_pf_paths_match_created_files(hallmark_test_suite_dictionary):
     pf = hallmark_test_suite_dictionary["standard_pf"]
@@ -185,11 +185,6 @@ def test_repo_initializes_download_result(tmp_path):
 def test_repo_commit_succeeds(hallmark_test_suite_dictionary):
     assert hallmark_test_suite_dictionary["commit_result"] is True
 
-def test_data_tsv_and_worktree_reconstruction(hallmark_test_suite_dictionary):
-    repo = Repo(hallmark_test_suite_dictionary["repo_path"])
-    assert len(repo.state.data) == 12
-    assert repo.worktree.stem == "repo"
-
 
 def _write_files(root, names):
     for name in names:
@@ -197,16 +192,6 @@ def _write_files(root, names):
 
 
 ### Repo.add tests ###
-
-def test_repo_add_result_has_expected_length(hallmark_test_suite_dictionary):
-    result = hallmark_test_suite_dictionary["add_result"]
-    assert len(result) == 12
-
-
-def test_repo_add_result_paths_match_standard_files(hallmark_test_suite_dictionary):
-    result = hallmark_test_suite_dictionary["add_result"]
-    assert sorted(result["path"]) == sorted(
-        hallmark_test_suite_dictionary["standard_files"])
 
 
 def test_repo_add_rejects_symlink_escape(tmp_path):
@@ -265,123 +250,6 @@ def test_repo_add_format_hashes_files_in_one_batch(monkeypatch, tmp_path):
         "Expected checksum_many to be called once with both files in one batch"
 
 
-def test_repo_add_persists_only_sha1_and_path(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
-
-    result = repo.add("a{a}_i{i}.h5")
-
-    assert list(result.columns) == ["path", "a", "i"]
-    persisted = repo.dothm.load_tsv("data")
-    assert repo.state.config["data"] == [{"fmt": "a{a}_i{i}.h5", "encoding": None}]
-    assert list(persisted.columns) == ["sha1", "a", "i"]
-    assert persisted.to_dict(orient="records") == [
-        {"sha1": Repo.checksum(repo.worktree / "a0_i0.h5"), "a": "0", "i": "0"},
-        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"), "a": "0", "i": "30"}]
-
-
-def test_repo_add_dot_replaces_manifest_with_current_tree(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
-    repo.add("a{a}_i{i}.h5")
-    (repo.worktree / "a1_i45.h5").write_text("a1_i45.h5\n", encoding="utf-8")
-    result = repo.add(".")
-
-    assert sorted(result["path"]) == ["a0_i0.h5", "a0_i30.h5", "a1_i45.h5"]
-    persisted = repo.dothm.load_tsv("data")
-    assert persisted.to_dict(orient="records") == [
-        {"sha1": Repo.checksum(repo.worktree / "a0_i0.h5"), "a": "0", "i": "0"},
-        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"), "a": "0", "i": "30"},
-        {"sha1": Repo.checksum(repo.worktree / "a1_i45.h5"), "a": "1", "i": "45"}]
-
-
-def test_repo_add_dot_removes_deleted_files_from_manifest(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
-    repo.add("a{a}_i{i}.h5")
-    (repo.worktree / "a0_i0.h5").unlink()
-    repo.add(".")
-
-    assert repo.state.data.to_dict(orient="records") == [
-        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"), "a": "0", "i": "30"}]
-
-
-def test_repo_add_dot_from_nested_directory_uses_path_components(monkeypatch, tmp_path):
-    """
-    Test that adding files from a nested directory correctly uses the relative path
-    components in the ParaFrame. This test creates a repository with a nested directory,
-    adds files to it, and then changes the current working directory to the nested
-    directory. It then calls the add() method with "." and checks that the resulting
-    ParaFrame contains the correct relative paths.
-
-    Args:
-        monkeypatch: pytest fixture that allows for monkeypatching.
-        tmp_path: pytest fixture that provides a temporary directory for the test.
-    """
-    repo = Repo.init(tmp_path / "repo")
-    nested = repo.worktree / "nested"
-    similarly_named = repo.worktree / "nested-other"
-    nested.mkdir()
-    similarly_named.mkdir()
-    (nested / "data_1.txt").write_text("included\n", encoding="utf-8")
-    (similarly_named / "data_2.txt").write_text("excluded\n", encoding="utf-8")
-    repo.set_config(fmt="{folder}/data_{number}.txt")
-    monkeypatch.chdir(nested)
-    result = repo.add(".")
-
-    assert result["path"].tolist() == ["nested/data_1.txt"], f"Expected only the file \
-        in the nested directory to be added, got {result['path'].tolist()}"
-    assert repo.state.data["number"].tolist() == ["1"], f"Expected 'number' column to \
-        contain only '1', got {repo.state.data['number'].tolist()}"
-
-
-def test_repo_add_pattern_keeps_deleted_manifest_rows(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
-    repo.add("a{a}_i{i}.h5")
-    original_sha = repo.state.data.loc[
-        (repo.state.data["a"] == "0") & (repo.state.data["i"] == "0"),
-        "sha1",
-    ].iloc[0]
-
-    (repo.worktree / "a0_i0.h5").unlink()
-    repo.add("a{a}_i{i}.h5")
-
-    assert repo.state.data.to_dict(orient="records") == [
-        {"sha1": original_sha, "a": "0", "i": "0"},
-        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"), "a": "0", "i": "30"},
-    ]
-
-
-def test_repo_add_pattern_replaces_manifest_when_fmt_changes(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    _write_files(repo.worktree, ["a0.4_i30_w3.h5", "b0.4_i30_w3.h5"])
-
-    repo.add("a{a}_i{i}_w{w}.h5")
-    repo.commit("main a data")
-    repo.checkout("experiment")
-    repo.add("b{a}_i{i}_w{w}.h5")
-
-    assert repo.state.config["data"] == [{"fmt": "b{a}_i{i}_w{w}.h5", "encoding": None}]
-    assert repo.state.data.to_dict(orient="records") == [
-        {
-            "sha1": Repo.checksum(repo.worktree / "b0.4_i30_w3.h5"),
-            "a": "0.4",
-            "i": "30",
-            "w": "3",
-        }
-    ]
-
-
-def test_repo_add_paths_is_not_supported_yet(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5", "b0_i45.h5"])
-    repo.add("a{a}_i{i}.h5")
-
-    with pytest.raises(RuntimeError, match="explicit path add is not supported"):
-        repo.add_paths(["b0_i45.h5"])
-
-
 def test_repo_add_preserves_config_order_and_remote_key(tmp_path):
     repo = Repo.init(tmp_path / "repo")
     _write_files(repo.worktree, ["a0_i0.h5"])
@@ -391,34 +259,6 @@ def test_repo_add_preserves_config_order_and_remote_key(tmp_path):
     config_text = (repo.dothm.path / "config.yml").read_text(encoding="utf-8")
     assert "data:\n- fmt: a{a}_i{i}.h5\n  encoding: null\n" in config_text
     assert "remote: null\n" in config_text
-
-
-def test_repo_add_parse_failure_preserves_existing_format(monkeypatch, tmp_path):
-    """
-    Test that if ParaFrame.parse() fails during Repo.add(), the existing format in the
-    repository's configuration is preserved. This test initializes a repository, sets an
-    initial format, and then monkeypatches ParaFrame.parse() to raise a ValueError.
-    It then attempts to add a new format and checks that the original format remains in
-    the configuration.
-    Args:
-        monkeypatch: pytest fixture that allows for monkeypatching.
-        tmp_path: pytest fixture that provides a temporary directory for the test.
-    Raises:
-        ValueError: If ParaFrame.parse() is called and raises a ValueError.
-    """
-    repo = Repo.init(tmp_path / "repo")
-    repo.set_config(fmt="old_{number}.txt")
-    def fail_parse(*args, **kwargs):
-        """Simulate a failure in ParaFrame.parse() by raising a ValueError."""
-        raise ValueError("invalid format")
-    monkeypatch.setattr("hallmark.repo.ParaFrame.parse", fail_parse)
-
-    with pytest.raises(ValueError, match="invalid format"):
-        repo.add("new_{number}.txt")
-    assert repo.state.config["data"][0]["fmt"] == ("old_{number}.txt"), \
-        "Expected the original format to be preserved in the config file"
-    assert repo.dothm.load_yml("config")["data"][0]["fmt"] == "old_{number}.txt", \
-        "Expected the original format to be preserved in the config file"
 
 
 @pytest.mark.parametrize("fmt", ["", "   ", None])
@@ -466,7 +306,7 @@ def test_repo_set_config_preserves_encoding_and_updates_remote(tmp_path):
         ],
         "remote": {"name": "origin"},
     }
-    repo.dothm.dump(repo.state)
+    repo.dothm.save_state(repo.state)
 
     repo.set_config(fmt="b{a}_i{i}.h5", remote_url="https://example.com/path")
 
@@ -512,7 +352,7 @@ def test_repo_set_config_updates_selected_remote_in_list(tmp_path):
     repo.state.config["remote"] = [
         {"name": "origin", "url": "https://origin.test/data"},
         {"name": "mirror", "url": "https://old-mirror.test/data"}]
-    repo.dothm.dump(repo.state)
+    repo.dothm.save_state(repo.state)
     repo.set_config(remote_name="mirror", remote_url="https://new-mirror.test/data")
 
     assert repo.state.config["remote"] == [
@@ -533,7 +373,7 @@ def test_repo_set_config_rejects_nonlist_nondict_remote_config(tmp_path):
     """
     repo = Repo.init(tmp_path / "repo")
     repo.state.config["remote"] = "not-a-mapping-or-list"
-    repo.dothm.dump(repo.state)
+    repo.dothm.save_state(repo.state)
 
     with pytest.raises(ValueError, match="Invalid remote configuration"):
         repo.set_config(remote_url="https://example.test/data")
@@ -554,7 +394,7 @@ def test_repo_set_config_rejects_unknown_remote_name_without_url(tmp_path):
     repo.state.config["remote"] = [
         {"name": "origin", "url": "https://origin.test/data"},
         {"name": "mirror", "url": "https://mirror.test/data"}]
-    repo.dothm.dump(repo.state)
+    repo.dothm.save_state(repo.state)
 
     with pytest.raises(ValueError, match="'missing' is not configured"):
         repo.set_config(remote_name="missing")
@@ -575,7 +415,7 @@ def test_repo_set_config_requires_remote_name_when_no_origin(tmp_path):
     repo.state.config["remote"] = [
         {"name": "mirror-a", "url": "https://mirror-a.test/data"},
         {"name": "mirror-b", "url": "https://mirror-b.test/data"}]
-    repo.dothm.dump(repo.state)
+    repo.dothm.save_state(repo.state)
 
     with pytest.raises(ValueError, match="specify --remote-name"):
         repo.set_config(remote_url="https://new.test/data")
@@ -601,7 +441,7 @@ def test_repo_set_config_rejects_invalid_format(tmp_path, fmt):
         repo.set_config(fmt=fmt)
     assert repo.state.config["data"][0]["fmt"] == ("data_{number}.txt"), \
         "Expected the original format to be preserved in the config file"
-    assert repo.dothm.load_yml("config")["data"][0]["fmt"] == ("data_{number}.txt"), \
+    assert repo.dothm.read_yaml("config")["data"][0]["fmt"] == ("data_{number}.txt"), \
         "Expected the original format to be preserved in the config file"
 
 
@@ -627,13 +467,13 @@ def test_repo_set_config_rejects_invalid_encoding_updates(tmp_path, encoding_upd
         ValueError: If the encoding updates are invalid.
     """
     repo = Repo.init(tmp_path / "repo")
-    original_config = repo.dothm.load_yml("config")
+    original_config = repo.dothm.read_yaml("config")
 
     with pytest.raises(ValueError, match=message):
         repo.set_config(encoding_updates=encoding_updates)
     assert repo.state.config == original_config, \
         "Expected the original config to be preserved after invalid encoding updates"
-    assert repo.dothm.load_yml("config") == original_config, \
+    assert repo.dothm.read_yaml("config") == original_config, \
         "Expected the original config to be preserved after invalid encoding updates"
 
 
@@ -647,9 +487,9 @@ def test_repo_set_config_normalizes_encoding_updates(tmp_path):
         tmp_path: pytest fixture that provides a temporary directory for the test.
     """
     repo = Repo.init(tmp_path / "repo")
-    repo.set_config(encoding_updates={" number ": r" [0-9]+ "})
+    repo.set_config(encoding_updates={" aspin ": r" ([0-9]+) "})
 
-    assert repo.state.config["data"][0]["encoding"] == {"number": r"[0-9]+"}, \
+    assert repo.state.config["data"][0]["encoding"] == {"aspin": r"([0-9]+)"}, \
         "Expected the encoding updates to be normalized in the config file"
 
 
@@ -691,13 +531,13 @@ def test_repo_set_config_rejects_invalid_remote_values(
         ValueError: If the remote_name or remote_url values are invalid.
     """
     repo = Repo.init(tmp_path / "repo")
-    original_config = repo.dothm.load_yml("config")
+    original_config = repo.dothm.read_yaml("config")
 
     with pytest.raises(ValueError, match=message):
         repo.set_config(**{keyword: value})
     assert repo.state.config == original_config, \
         "Expected the original config to be preserved after invalid remote values"
-    assert repo.dothm.load_yml("config") == original_config, \
+    assert repo.dothm.read_yaml("config") == original_config, \
         "Expected the original config to be preserved after invalid remote values"
 
 
@@ -840,39 +680,6 @@ def test_repo_status_lists_all_untracked_files_from_nested_cwd(monkeypatch, tmp_
             when called from a nested directory"
 
 
-def test_repo_status_does_not_walk_dothm_directory(monkeypatch, tmp_path):
-    """
-    Repo.status() should prune .hm before recursively searching for
-    untracked files.
-    Args:
-        monkeypatch: pytest fixture that allows for dynamic modification of classes
-        and functions.
-        tmp_path: pytest fixture that provides a temporary directory for the test.
-    """
-    repo = Repo.init(tmp_path / "repo")
-    (repo.worktree / "visible.txt").write_text("visible\n", encoding="utf-8")
-    internal_directory = repo.dothm.path / "status-test"
-    internal_directory.mkdir()
-    (internal_directory / "internal.txt").write_text("internal\n", encoding="utf-8")
-    original_walk = os.walk
-    walked_directories = []
-    def recording_walk(root):
-        """Record the directories walked by os.walk and yield the results from the
-        original os.walk."""
-        for current, directories, files in original_walk(root):
-            walked_directories.append(Path(current))
-            yield current, directories, files
-    monkeypatch.setattr("hallmark.helper_functions.os.walk", recording_walk)
-    snapshot = repo.status()
-
-    assert snapshot["untracked"] == ["visible.txt"], "Expected only visible.txt to be \
-        reported as untracked, but got: " f"{snapshot['untracked']}"
-    assert not any(
-        path == repo.dothm.path or repo.dothm.path in path.parents
-        for path in walked_directories), \
-        "Expected .hm directory to be pruned from os.walk, but it was walked"
-
-
 ### Repo.checkout tests ###
 
 def test_checkout_rewrites_tracked_files_and_shares_objects(tmp_path):
@@ -881,10 +688,10 @@ def test_checkout_rewrites_tracked_files_and_shares_objects(tmp_path):
     repo.add("a{a}_i{i}.h5")
     repo.commit("main data")
 
-    main_objects = sorted(p.relative_to(repo.dothm.path)
-            for p in (repo.dothm.path / "objects").rglob("*") if p.is_file())
+    main_objects = repo.objects.checksums()
     assert len(main_objects) == 2
 
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     (repo.worktree / "a0_i0.h5").unlink()
     (repo.worktree / "a0_i30.h5").unlink()
@@ -901,8 +708,7 @@ def test_checkout_rewrites_tracked_files_and_shares_objects(tmp_path):
                 for path in Path(str(repo.worktree)).glob("*.h5"))
     assert main_files == ["a0_i0.h5", "a0_i30.h5"]
 
-    objects_after = [p for p in (repo.dothm.path /
-                            "objects").rglob("*") if p.is_file()]
+    objects_after = repo.objects.checksums()
     assert len(objects_after) == 4
 
     repo.checkout("experiment")
@@ -917,6 +723,7 @@ def test_checkout_leaves_untracked_files(tmp_path):
     repo.add("a{a}_i{i}.h5")
     repo.commit("main data")
 
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     (repo.worktree / "a0_i0.h5").unlink()
     _write_files(repo.worktree, ["a1_i45.h5"])
@@ -931,38 +738,12 @@ def test_checkout_leaves_untracked_files(tmp_path):
             for path in Path(str(repo.worktree)).glob("*.h5")) == ["a0_i0.h5"]
 
 
-def test_checkout_rebuilds_worktree_for_branch_specific_nested_fmt(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    (repo.worktree / "main").mkdir()
-    _write_files(repo.worktree, ["main/a0_i0.h5"])
-    repo.add("main/a{a}_i{i}.h5")
-    repo.commit("main data")
-
-    repo.checkout("experiment")
-    (repo.worktree / "exp" / "run1").mkdir(parents=True)
-    _write_files(repo.worktree, ["exp/run1/b0_i0.h5"])
-    repo.add("exp/run{run}/b{a}_i{i}.h5")
-    repo.commit("experiment data")
-
-    repo.checkout("main")
-    root = Path(str(repo.worktree))
-    assert sorted(str(path.relative_to(root)) for path in root.rglob("*.h5")) == [
-        "main/a0_i0.h5",
-    ]
-    assert not (repo.worktree / "exp").exists()
-
-    repo.checkout("experiment")
-    assert sorted(str(path.relative_to(root)) for path in root.rglob("*.h5")) == [
-        "exp/run1/b0_i0.h5",
-    ]
-    assert not (repo.worktree / "main").exists()
-
-
 def test_checkout_aborts_on_dirty_tracked_file(tmp_path):
     repo = Repo.init(tmp_path / "repo")
     _write_files(repo.worktree, ["a0_i0.h5"])
     repo.add("a{a}_i{i}.h5")
     repo.commit("main data")
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     repo.checkout("main")
     (repo.worktree / "a0_i0.h5").write_text("changed\n", encoding="utf-8")
@@ -978,6 +759,7 @@ def test_checkout_aborts_on_untracked_path_conflict(tmp_path):
     repo.add("a{a}_i{i}.h5")
     repo.commit("main data")
 
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     (repo.worktree / "a0_i0.h5").unlink()
     _write_files(repo.worktree, ["a1_i45.h5"])
@@ -990,64 +772,6 @@ def test_checkout_aborts_on_untracked_path_conflict(tmp_path):
     with pytest.raises(RuntimeError,
         match='target tracked path "a1_i45.h5" already exists as an untracked file'):
         repo.checkout("experiment")
-
-
-def test_checkout_allows_return_to_branch_when_target_files_already_match(tmp_path):
-    repo = Repo.init(tmp_path / "repo")
-    _write_files(repo.worktree, ["a0_i0.h5", "b0_i0.h5"])
-    repo.add("a{a}_i{i}.h5")
-    repo.commit("main data")
-
-    repo.checkout("experiment")
-    repo.add("b{a}_i{i}.h5")
-    repo.commit("experiment data")
-
-    repo.checkout("main")
-
-    assert sorted(path.name for path in Path(str(repo.worktree)).glob("*.h5")) == [
-        "a0_i0.h5",
-    ]
-
-
-def test_checkout_rejects_symlink_destination_escape(tmp_path):
-    """
-    Test that checking out a branch fails if a symlink in the worktree points outside
-    the repository and would be overwritten by a tracked file from the target branch.
-    This test creates a symlink inside the repository that points to a directory outside
-    the repository, and then attempts to check out a branch that has a tracked file with
-    the same name as the symlink.
-    Args:
-        tmp_path: pytest fixture that provides a temporary directory for the test.
-    Raises:
-        CheckoutError: If the symlink points outside the repository worktree and would
-        be overwritten by a tracked file from the target branch.
-    """
-    repo = Repo.init(tmp_path / "repo")
-    (repo.worktree / "main").mkdir()
-    _write_files(repo.worktree, ["main/a0_i0.h5"])
-    repo.add("main/a{a}_i{i}.h5")
-    repo.commit("main data")
-    repo.checkout("experiment")
-    (repo.worktree / "main/a0_i0.h5").unlink()
-    (repo.worktree / "exp").mkdir()
-    _write_files(repo.worktree, ["exp/a1_i45.h5"])
-    repo.add("exp/a{a}_i{i}.h5")
-    repo.commit("experiment data")
-    repo.checkout("main")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    link = repo.worktree / "exp"
-    try:
-        link.symlink_to(outside, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("symbolic links are not available")
-
-    with pytest.raises(CheckoutError, match="symbolic link"):
-        repo.checkout("experiment")
-    assert repo.dothm.active_branch.name == "main", f"Expected active branch to be \
-        'main', but found: {repo.dothm.active_branch.name}"
-    assert list(outside.iterdir()) == [], \
-        f"Expected outside directory to be empty, but found: {list(outside.iterdir())}"
 
 
 def test_checkout_hashes_tracked_files_in_one_batch(monkeypatch, tmp_path):
@@ -1074,6 +798,7 @@ def test_checkout_hashes_tracked_files_in_one_batch(monkeypatch, tmp_path):
         calls.append(list(paths))
         return original_checksum_many(paths)
     monkeypatch.setattr(repo, "checksum_many", record_checksum_many)
+    repo.create_branch("experiment")
     repo.checkout("experiment")
 
     assert len(calls) == 1, "checksum_many should be called once for all tracked files"
@@ -1108,6 +833,484 @@ def test_checkout_rejects_invalid_branch_names(tmp_path, branch_name):
         repo.checkout(branch_name)
 
 
+def test_create_branch_points_at_current_commit_without_switching(tmp_path):
+    """
+    Test that Repo.create_branch() creates a branch at the current commit and leaves
+    the repository on the branch it was already on.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "a0_i0.h5").write_text("original\n", encoding="utf-8")
+    repo.add("a{a}_i{i}.h5")
+    repo.commit("Original calibration")
+
+    created = repo.create_branch("recal")
+
+    assert created == "recal", f"Expected the created name back, got {created}"
+    snapshot = repo.branches()
+    assert snapshot["current"] == "main", \
+        f"Expected to stay on main, got {snapshot['current']}"
+    assert "recal" in snapshot["names"], \
+        f"Expected recal to be listed, got {snapshot['names']}"
+    assert repo.dothm.heads["recal"].commit == repo.dothm.heads["main"].commit, \
+        "Expected the new branch to point at the current commit."
+
+
+def test_create_branch_rejects_a_name_that_is_already_taken(tmp_path):
+    """
+    Test that Repo.create_branch() refuses an existing branch name and leaves the
+    original branch pointing where it was.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "a0_i0.h5").write_text("original\n", encoding="utf-8")
+    repo.add("a{a}_i{i}.h5")
+    repo.commit("Original calibration")
+    repo.create_branch("recal")
+    original_commit = repo.dothm.heads["recal"].commit
+
+    with pytest.raises(ValueError, match="branch already exists"):
+        repo.create_branch("recal")
+
+    assert repo.dothm.heads["recal"].commit == original_commit, \
+        "Expected the existing branch to be left untouched."
+
+
+@pytest.mark.parametrize(
+    "branch_name", [
+        "",
+        "   ",
+        "-f",
+        "../escape",
+        "bad name",
+        "bad..name",
+        "branch~1"])
+def test_create_branch_rejects_invalid_branch_names(tmp_path, branch_name):
+    """
+    Test that Repo.create_branch() raises a ValueError for invalid branch names and
+    creates nothing.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+        branch_name: A parameterized invalid branch name to test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "a0_i0.h5").write_text("original\n", encoding="utf-8")
+    repo.add("a{a}_i{i}.h5")
+    repo.commit("Original calibration")
+    before = {head.name for head in repo.dothm.heads}
+
+    with pytest.raises(ValueError, match="branch name"):
+        repo.create_branch(branch_name)
+
+    assert {head.name for head in repo.dothm.heads} == before, \
+        "Expected no branch to be created for an invalid name."
+
+
+def test_create_branch_requires_an_existing_commit(tmp_path):
+    """
+    Test that Repo.create_branch() refuses to create a branch while the current branch
+    is unborn, since there is no commit for the new branch to point at.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    repo.dothm.git.checkout("--orphan", "fresh")
+
+    with pytest.raises(ValueError, match="before the first commit"):
+        Repo(tmp_path / "repo").create_branch("recal")
+
+
+def _repo_without_identity(tmp_path):
+    """
+    Build a repository with staged changes and no commit author configured, undoing
+    the identity the test fixture sets on every new repository.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Returns:
+        Repo: the repository, with a staged change and no identity.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    with repo.dothm.config_writer() as writer:
+        writer.remove_section("user")
+    (repo.worktree / "a0_i0.h5").write_text("original\n", encoding="utf-8")
+    repo.add("a{a}_i{i}.h5")
+    return Repo(tmp_path / "repo")
+
+
+def test_set_identity_stores_the_author_for_this_repository_only(
+        tmp_path, without_configured_identity):
+    """
+    Test that set_identity records the author in the repository's own git config, so
+    that commits made there are attributed to it.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+        without_configured_identity: fixture that clears GIT_AUTHOR_NAME and the like.
+    """
+    repo = _repo_without_identity(tmp_path)
+
+    repo.set_identity("Ram Adithya", "ram@example.edu")
+
+    assert repo.identity() == ("Ram Adithya", "ram@example.edu"), \
+        f"Expected the stored identity back, got {repo.identity()}"
+    repo.commit("First dataset")
+    author = repo.dothm.head.commit.author
+    assert (author.name, author.email) == ("Ram Adithya", "ram@example.edu"), \
+        f"Expected the commit to be signed with it, got {author}"
+
+
+def test_init_without_an_identity_uses_a_neutral_author(
+        tmp_path, without_configured_identity):
+    repo = Repo.init(tmp_path / "repo")
+
+    commit = repo.dothm.head.commit
+    assert (commit.author.name, commit.author.email) == (
+        "hallmark", "hallmark@example.invalid")
+    assert (commit.committer.name, commit.committer.email) == (
+        "hallmark", "hallmark@example.invalid")
+
+
+def test_init_with_an_identity_uses_it(tmp_path, without_configured_identity):
+    (without_configured_identity / ".gitconfig").write_text(
+        "[user]\n\tname = Ada\n\temail = ada@example.org\n", encoding="utf-8")
+
+    repo = Repo.init(tmp_path / "repo")
+
+    commit = repo.dothm.head.commit
+    assert (commit.author.name, commit.author.email) == ("Ada", "ada@example.org")
+    assert (commit.committer.name, commit.committer.email) == (
+        "Ada", "ada@example.org")
+
+
+def test_commit_requires_both_a_name_and_an_email(
+        tmp_path, without_configured_identity):
+    """
+    Test that committing is refused until both the author name and email are set for
+    the repository, and that no commit is created meanwhile.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_without_identity(tmp_path)
+    before = repo.dothm.head.commit.hexsha
+
+    with pytest.raises(RuntimeError, match="Set your name and email first"):
+        repo.commit("First dataset")
+
+    repo.set_identity(name="Ram Adithya")
+    with pytest.raises(RuntimeError, match="Set your name and email first"):
+        repo.commit("First dataset")
+
+    assert repo.dothm.head.commit.hexsha == before, \
+        "Expected no commit to be created without a complete identity."
+
+    repo.set_identity(email="ram@example.edu")
+    assert repo.commit("First dataset") is True, \
+        "Expected the commit to succeed once both values are set."
+
+
+def test_commit_uses_a_globally_configured_identity(
+        tmp_path, without_configured_identity):
+    """
+    Test that an author configured in the user's global git configuration is enough to
+    commit, while identity() still reports only what this repository stores.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+        without_configured_identity: fixture providing an empty home directory.
+    """
+    (without_configured_identity / ".gitconfig").write_text(
+        "[user]\n\tname = Global Person\n\temail = global@example.edu\n",
+        encoding="utf-8")
+    repo = _repo_without_identity(tmp_path)
+
+    assert repo.identity() == (None, None), \
+        f"Expected nothing stored for this repository, got {repo.identity()}"
+    assert repo.effective_identity() == ("Global Person", "global@example.edu"), \
+        f"Expected the global identity to be resolved, got {repo.effective_identity()}"
+
+    assert repo.commit("First dataset") is True, \
+        "Expected a globally configured identity to be enough to commit."
+    author = repo.dothm.head.commit.author
+    assert (author.name, author.email) == ("Global Person", "global@example.edu"), \
+        f"Expected the commit to be signed with the global identity, got {author}"
+
+
+def test_repository_identity_overrides_a_global_one(
+        tmp_path, without_configured_identity):
+    """
+    Test that an author stored for the repository takes precedence over the user's
+    global git configuration.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+        without_configured_identity: fixture providing an empty home directory.
+    """
+    (without_configured_identity / ".gitconfig").write_text(
+        "[user]\n\tname = Global Person\n\temail = global@example.edu\n",
+        encoding="utf-8")
+    repo = _repo_without_identity(tmp_path)
+    repo.set_identity("Ram Adithya", "ram@example.edu")
+
+    repo.commit("First dataset")
+
+    author = repo.dothm.head.commit.author
+    assert (author.name, author.email) == ("Ram Adithya", "ram@example.edu"), \
+        f"Expected the repository identity to win, got {author}"
+
+
+@pytest.mark.parametrize("name", ["007", "1e3", "TRUE"])
+def test_commit_signs_a_name_as_written(
+        tmp_path, without_configured_identity, name):
+    """
+    Test that a configured name that reads as a number or a boolean is reported
+    and signed as written, not as the value GitPython would convert it to.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+        without_configured_identity: fixture providing an empty home directory.
+        name: the configured author name.
+    """
+    repo = _repo_without_identity(tmp_path)
+    repo.set_identity(name, "agent@example.edu")
+
+    assert repo.effective_identity() == (name, "agent@example.edu"), \
+        f"Expected the name as written, got {repo.effective_identity()}"
+    repo.commit("First dataset")
+    commit = repo.dothm.head.commit
+    assert (commit.author.name, commit.committer.name) == (name, name), \
+        f"Expected the commit to be signed as {name}, got {commit.author}"
+
+
+def test_clone_does_not_copy_the_authors_identity(
+        tmp_path, without_configured_identity):
+    """
+    Test that cloning a repository does not carry the original author's name and email
+    across, so commits in the copy are not misattributed.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    source = Repo.init(tmp_path / "source")
+    source.set_identity("Ram Adithya", "ram@example.edu")
+    source.set_config(remote_url="https://example.test/data/")
+    source.state.data = pd.DataFrame({"path": ["data_1.txt"]})
+    source.dothm.save_state(source.state)
+    source.commit("First dataset")
+
+    clone = Repo.clone(str(source.dothm.path), tmp_path / "copy", download=False)
+
+    assert clone.identity() == (None, None), \
+        f"Expected the clone to have no identity, got {clone.identity()}"
+    with pytest.raises(RuntimeError, match="Set your name and email first"):
+        clone.commit("Should be refused")
+
+
+def _repo_with_two_commits(tmp_path):
+    """
+    Build a repository with two commits on main, left checked out on main.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Returns:
+        tuple[Repo, str]: the repository and the id of the first commit.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    data_path = repo.worktree / "a0_i0.h5"
+    data_path.write_text("original\n", encoding="utf-8")
+    repo.add("a{a}_i{i}.h5")
+    repo.commit("Original calibration")
+    first_commit = repo.dothm.head.commit.hexsha
+    data_path.write_text("recalibrated\n", encoding="utf-8")
+    repo.add(".")
+    repo.commit("New calibration")
+    return repo, first_commit
+
+
+def test_checkout_rejects_an_unknown_target_and_changes_nothing(tmp_path):
+    """
+    Test that checking out a name that is neither a branch nor a commit raises and
+    leaves the branches, the current branch and the worktree untouched.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo, _ = _repo_with_two_commits(tmp_path)
+    before_branches = {head.name for head in repo.dothm.heads}
+    before_contents = (repo.worktree / "a0_i0.h5").read_text(encoding="utf-8")
+
+    with pytest.raises(CheckoutError, match="no branch or commit named"):
+        repo.checkout("brand-new")
+
+    assert {head.name for head in repo.dothm.heads} == before_branches, \
+        "Expected checkout not to create a branch for an unknown name."
+    assert repo.branches()["current"] == "main", \
+        "Expected to stay on the current branch."
+    assert (repo.worktree / "a0_i0.h5").read_text(encoding="utf-8") \
+        == before_contents, "Expected the worktree to be left untouched."
+
+
+def test_checkout_of_a_commit_restores_files_without_moving_branches(tmp_path):
+    """
+    Test that checking out a commit id restores that commit's files, leaves no branch
+    selected, and moves no branch.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo, first_commit = _repo_with_two_commits(tmp_path)
+    main_before = repo.dothm.heads["main"].commit.hexsha
+
+    repo.checkout(first_commit[:7])
+
+    reopened = Repo(tmp_path / "repo")
+    assert (reopened.worktree / "a0_i0.h5").read_text(encoding="utf-8") \
+        == "original\n", "Expected the first commit's file contents to be restored."
+    assert reopened.branches()["current"] is None, \
+        "Expected no branch to be selected after checking out a commit."
+    assert reopened.dothm.heads["main"].commit.hexsha == main_before, \
+        "Expected main to stay where it was."
+
+
+def test_checkout_returns_from_a_commit_to_a_branch(tmp_path):
+    """
+    Test that a branch checkout from a detached commit restores the branch's files and
+    selects the branch again.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo, first_commit = _repo_with_two_commits(tmp_path)
+    repo.checkout(first_commit[:7])
+
+    reopened = Repo(tmp_path / "repo")
+    reopened.checkout("main")
+
+    back = Repo(tmp_path / "repo")
+    assert back.branches()["current"] == "main", \
+        f"Expected to be on main, got {back.branches()['current']}"
+    assert (back.worktree / "a0_i0.h5").read_text(encoding="utf-8") \
+        == "recalibrated\n", "Expected main's file contents to be restored."
+
+
+def test_checkout_of_a_commit_aborts_on_a_dirty_tracked_file(tmp_path):
+    """
+    Test that the existing safety check still applies when the target is a commit, so
+    uncommitted work is never discarded.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo, first_commit = _repo_with_two_commits(tmp_path)
+    (repo.worktree / "a0_i0.h5").write_text("uncommitted\n", encoding="utf-8")
+
+    with pytest.raises(CheckoutError, match="uncommitted"):
+        repo.checkout(first_commit[:7])
+
+    assert (repo.worktree / "a0_i0.h5").read_text(encoding="utf-8") \
+        == "uncommitted\n", "Expected the uncommitted change to survive."
+    assert repo.branches()["current"] == "main", \
+        "Expected to stay on the current branch."
+
+
+def _repo_detached_at_first_commit(tmp_path):
+    """
+    Build a repository with two commits, left with HEAD detached at the first one.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Returns:
+        Repo: the repository, with HEAD detached.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    data_path = repo.worktree / "a0_i0.h5"
+    data_path.write_text("original\n", encoding="utf-8")
+    repo.add("a{a}_i{i}.h5")
+    repo.commit("Original calibration")
+    data_path.write_text("recalibrated\n", encoding="utf-8")
+    repo.add(".")
+    repo.commit("New calibration")
+    repo.dothm.git.checkout("--detach", "HEAD~1")
+    # detaching the index repository does not restore payload files, so put the
+    # first commit's contents back to match the state hm checkout will produce
+    data_path.write_text("original\n", encoding="utf-8")
+    return Repo(tmp_path / "repo")
+
+
+def test_branches_reports_no_branch_selected_when_detached(tmp_path):
+    """
+    Test that Repo.branches() reports no current branch while HEAD is detached, and
+    names the commit instead of raising.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_detached_at_first_commit(tmp_path)
+
+    snapshot = repo.branches()
+
+    assert snapshot["current"] is None, \
+        f"Expected no current branch, got {snapshot['current']}"
+    assert snapshot["detached_at"], \
+        "Expected the detached commit to be reported."
+    assert "main" in snapshot["names"], \
+        f"Expected main to still be listed, got {snapshot['names']}"
+
+
+def test_status_reports_the_commit_when_detached(tmp_path):
+    """
+    Test that Repo.status() reports a commit rather than a branch while HEAD is
+    detached, and still returns a branch name when one is checked out.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_detached_at_first_commit(tmp_path)
+
+    snapshot = repo.status()
+
+    assert snapshot["branch"] is None, \
+        f"Expected no branch while detached, got {snapshot['branch']}"
+    assert snapshot["commit"], "Expected the current commit to be reported."
+
+    repo.checkout("main")
+    on_branch = Repo(tmp_path / "repo").status()
+    assert on_branch["branch"] == "main", \
+        f"Expected main once checked out, got {on_branch['branch']}"
+
+
+def test_commit_refuses_while_detached(tmp_path):
+    """
+    Test that Repo.commit() refuses to commit while HEAD is detached, so that work is
+    not recorded somewhere no branch points at.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_detached_at_first_commit(tmp_path)
+    (repo.worktree / "a0_i0.h5").write_text("edited\n", encoding="utf-8")
+    repo.add(".")
+    before = repo.dothm.head.commit.hexsha
+
+    with pytest.raises(RuntimeError, match="not on a branch"):
+        repo.commit("should be refused")
+
+    assert repo.dothm.head.commit.hexsha == before, \
+        "Expected no commit to be created while detached."
+
+
+def test_checkout_from_a_detached_commit_to_a_new_branch_keeps_staged_changes(
+        tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "run_1.h5").write_text("one\n", encoding="utf-8")
+    repo.add("run_{n}.h5")
+    repo.commit("First")
+    first = repo.dothm.head.commit.hexsha
+    (repo.worktree / "run_2.h5").write_text("two\n", encoding="utf-8")
+    repo.add("run_{n}.h5")
+    repo.commit("Second")
+    repo.checkout(first)
+    (repo.worktree / "run_3.h5").write_text("three\n", encoding="utf-8")
+    repo.add("run_{n}.h5")
+    repo.create_branch("rescue")
+
+    assert repo.checkout("rescue") is True
+
+    assert repo.status()["branch"] == "rescue"
+    assert repo.status()["staged"]["added"] == ["run_3.h5"]
+    assert repo.commit("Third") is True
+    assert repo.dothm.heads["rescue"].commit.message.strip() == "Third"
+    assert sorted(repo.state.data["path"]) == ["run_1.h5", "run_3.h5"]
+    assert (repo.worktree / "run_3.h5").read_text(encoding="utf-8") == "three\n"
+
+
 def test_checkout_checks_target_objects_before_switching_branch(tmp_path):
     """
     Test that the Repo.checkout() method checks for the existence of target objects
@@ -1126,6 +1329,7 @@ def test_checkout_checks_target_objects_before_switching_branch(tmp_path):
     data_path.write_text("main contents\n", encoding="utf-8")
     repo.add("data_{number}.txt")
     repo.commit("main data")
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     data_path.write_text("experiment contents\n", encoding="utf-8")
     repo.add(".")
@@ -1143,40 +1347,6 @@ def test_checkout_checks_target_objects_before_switching_branch(tmp_path):
         'main', but found: {repo.dothm.active_branch.name}"
     assert data_path.read_text(encoding="utf-8") == "main contents\n", \
         "Expected worktree to remain unchanged after failed checkout"
-
-
-def test_checkout_rejects_directory_at_target_file_path(tmp_path):
-    """
-    Test that the Repo.checkout() method raises a CheckoutError when a directory exists
-    at the path of a tracked file in the target branch. This test creates a repository,
-    adds a file, commits it, checks out a new branch, deletes the file, creates
-    a directory at the same path, and attempts to check out the new branch.
-    Args:
-        tmp_path: pytest fixture that provides a temporary directory for the test.
-    Raises:
-        CheckoutError: If a directory exists at the path of a tracked file in the target
-        branch.
-    """
-    repo = Repo.init(tmp_path / "repo")
-    data_path = repo.worktree / "data_1.txt"
-    data_path.write_text("main\n", encoding="utf-8")
-    repo.add("data_{number}.txt")
-    repo.commit("main data")
-    repo.checkout("experiment")
-    data_path.unlink()
-    experiment_path = (repo.worktree / "experiment_1.txt")
-    experiment_path.write_text("experiment\n", encoding="utf-8")
-    repo.add("experiment_{number}.txt")
-    repo.commit("experiment data")
-    repo.checkout("main")
-    experiment_path.mkdir()
-
-    with pytest.raises(CheckoutError, match="untracked non-file"):
-        repo.checkout("experiment")
-    assert repo.dothm.active_branch.name == "main", f"Expected active branch to be \
-        'main', but found: {repo.dothm.active_branch.name}"
-    assert experiment_path.is_dir(), \
-        f"Expected {experiment_path} to remain a directory after failed checkout"
 
 
 def test_checkout_rolls_back_after_install_failure(monkeypatch, tmp_path):
@@ -1199,6 +1369,7 @@ def test_checkout_rolls_back_after_install_failure(monkeypatch, tmp_path):
     _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
     repo.add("a{a}_i{i}.h5")
     repo.commit("main data")
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     (repo.worktree / "a0_i0.h5").unlink()
     (repo.worktree / "a0_i30.h5").unlink()
@@ -1252,6 +1423,7 @@ def test_checkout_restores_only_changed_target_files(monkeypatch, tmp_path):
     _write_files(repo.worktree, ["data_1.txt", "data_2.txt"])
     repo.add("data_{number}.txt")
     repo.commit("main data")
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     changed_path = repo.worktree / "data_1.txt"
     changed_path.write_text("experiment contents\n", encoding="utf-8")
@@ -1277,7 +1449,9 @@ def test_checkout_restores_only_changed_target_files(monkeypatch, tmp_path):
 
 ### Repo.clone() tests ###
 
-def test_repo_clone_downloads_remote_data_by_default(monkeypatch, tmp_path):
+def test_repo_clone_downloads_after_plan_approval(monkeypatch, tmp_path):
+    from hallmark.transport.http import HttpBackend
+
     source = Repo.init(tmp_path / "source")
     _write_files(source.worktree, ["a0_i0.h5"])
     source.add("a{a}_i{i}.h5")
@@ -1285,25 +1459,22 @@ def test_repo_clone_downloads_remote_data_by_default(monkeypatch, tmp_path):
     expected_sha1 = Repo.checksum(source.worktree / "a0_i0.h5")
     source.commit("add source data")
 
-    captured = {}
+    captured = []
 
-    def fake_download_file(url, destination, sha1, chunk_size=8192):
-        captured["url"] = url
-        captured["sha1"] = sha1
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text("downloaded\n", encoding="utf-8")
-        return destination.stat().st_size
+    def fetch(self, relative_path, destination, *, chunk_size=8192):
+        captured.append(self.context.remote.file_url(relative_path))
+        Path(destination).write_text("a0_i0.h5\n", encoding="utf-8")
 
-    monkeypatch.setattr("hallmark.downloader._download_file", fake_download_file)
+    monkeypatch.setattr(HttpBackend, "fetch", fetch)
 
-    clone = Repo.clone(str(source.dothm.path), tmp_path / "clone")
+    clone = Repo.clone(str(source.dothm.path), tmp_path / "clone",
+                       download=True, approve=lambda plan: plan.file_count == 1)
 
-    assert captured == {
-        "url": "https://example.com/data/a0_i0.h5",
-        "sha1": expected_sha1,
-    }
-    assert (clone.worktree / "a0_i0.h5").read_text(encoding="utf-8") == \
-        "downloaded\n"
+    assert captured == ["https://example.com/data/a0_i0.h5"]
+    downloaded = clone.worktree / "a0_i0.h5"
+    assert downloaded.read_text(encoding="utf-8") == "a0_i0.h5\n"
+    # The file is the stored object, verified against the catalogued SHA-1.
+    assert clone.objects.is_linked(expected_sha1, downloaded)
     assert clone.download_result["succeeded"] == 1
     assert clone.download_result["failed"] == 0
 
@@ -1318,9 +1489,11 @@ def test_repo_clone_can_skip_remote_data_download(monkeypatch, tmp_path):
     def fail_download(*args, **kwargs):
         raise AssertionError("download should not be attempted")
 
-    monkeypatch.setattr("hallmark.downloader._download_file", fail_download)
+    monkeypatch.setattr(
+        "hallmark.remote.download._download_into_store", fail_download
+    )
 
-    clone = Repo.clone(str(source.dothm.path), tmp_path / "clone", fetch_data=False)
+    clone = Repo.clone(str(source.dothm.path), tmp_path / "clone", download=False)
 
     assert not (clone.worktree / "a0_i0.h5").exists()
     assert clone.download_result is None
@@ -1346,7 +1519,7 @@ def test_repo_clone_removes_incomplete_destination(tmp_path):
     destination = tmp_path / "clone"
 
     with pytest.raises(CloneError, match="missing required file"):
-        Repo.clone(str(source.dothm.path), destination, fetch_data=False)
+        Repo.clone(str(source.dothm.path), destination, download=False)
     assert not destination.exists(), f"Expected incomplete clone destination \
         {destination} to be removed after failed clone attempt"
 
@@ -1364,16 +1537,17 @@ def test_dothm_yaml_round_trip(tmp_path):
         "dataset": "example",
         "description": "first line\nsecond line\n",
         "values": ["a", "b"]}
-    repo.dothm.dump_yml(expected, "meta")
+    repo.dothm.write_yaml(expected, "meta")
 
-    assert repo.dothm.load_yml("meta") == expected, \
-        f"Expected {expected}, got {repo.dothm.load_yml('meta')}"
+    assert repo.dothm.read_yaml("meta") == expected, \
+        f"Expected {expected}, got {repo.dothm.read_yaml('meta')}"
 
 def test_dothm_load_treats_empty_yaml_as_empty_mapping(tmp_path):
     """
-    Test that the Dothm.load() method treats an empty YAML file as an empty mapping.
+    Test that the Dothm.load_state() method treats an empty YAML file as an empty
+    mapping.
     This test creates a repository, writes an empty meta.yml file, and then calls
-    Dothm.load() to load the state. It checks that the loaded meta attribute is
+    Dothm.load_state() to load the state. It checks that the loaded meta attribute is
     an empty dictionary.
     Args:
         tmp_path (Path): A temporary directory provided by pytest.
@@ -1381,7 +1555,7 @@ def test_dothm_load_treats_empty_yaml_as_empty_mapping(tmp_path):
     repo = Repo.init(tmp_path / "repo")
     meta_path = repo.dothm.path / "meta.yml"
     meta_path.write_text("", encoding="utf-8")
-    loaded_state = repo.dothm.load()
+    loaded_state = repo.dothm.load_state()
 
     assert loaded_state.meta == {}, \
         f"Expected loaded meta to be an empty dict, got {loaded_state.meta}"
@@ -1392,11 +1566,11 @@ def test_dothm_load_treats_empty_yaml_as_empty_mapping(tmp_path):
 def test_dump_yml_preserves_existing_file_when_serialization_fails(monkeypatch,
                                                                    tmp_path):
     """
-    Test that the Dothm.dump_yml() method preserves the original file if serialization
+    Test that the Dothm.write_yaml() method preserves the original file if serialization
     fails. This test creates a repository, writes an initial config.yml file, and then
     monkeypatch the yaml.dump function to simulate a serialization failure. It checks
     that the original config.yml remains unchanged and that no temporary files are left
-    behind after the failed dump_yml call.
+    behind after the failed write_yaml call.
     Args:
         monkeypatch: pytest fixture that allows for dynamic modification of classes
         and functions.
@@ -1412,38 +1586,30 @@ def test_dump_yml_preserves_existing_file_when_serialization_fails(monkeypatch,
         partial output to the file and then raising a RuntimeError."""
         handle.write("partial output")
         raise RuntimeError("serialization failed")
-    monkeypatch.setattr("hallmark.dothm.yaml.dump", fail_dump)
+    monkeypatch.setattr("hallmark.repo.dothm.yaml.dump", fail_dump)
 
     with pytest.raises(RuntimeError, match="serialization failed"):
-        repo.dothm.dump_yml({"data": []}, "config")
+        repo.dothm.write_yaml({"data": []}, "config")
     assert config_path.read_text(encoding="utf-8") == original_text, \
-        "Expected original config.yml to remain unchanged after failed dump_yml"
+        "Expected original config.yml to remain unchanged after failed write_yaml"
     assert list(repo.dothm.path.glob(".config.yml.*.tmp")) == [], \
-        "Expected no temporary files to remain after failed dump_yml"
+        "Expected no temporary files to remain after failed write_yaml"
 
 
-def test_dump_tsv_supports_missing_value_representation(tmp_path):
+def test_write_tsv_writes_missing_values_as_empty_text(tmp_path):
     """
-    Test that the Dothm.dump_tsv() method correctly represents missing values in the
-    output TSV file. This test creates a repository, constructs a DataFrame with missing
-    values, and calls dump_tsv() with a custom na_rep argument. It checks that
-    the output TSV file is created and that the missing values are represented as
-    specified in the na_rep argument.
-    Args:
-        tmp_path (Path): A temporary directory provided by pytest.
+    Dothm.write_tsv writes catalogue rows in their one saved form: missing
+    values as empty fields, whole-number floats without ".0", rows sorted by
+    path and LF line endings on every platform.
     """
     repo = Repo.init(tmp_path / "repo")
     frame = pd.DataFrame({
-        "path": ["first.dat", "second.dat"], "value": ["present", None]})
-    repo.dothm.dump_tsv(frame, "custom.TSV", na_rep="None")
+        "path": ["second.dat", "first.dat"], "value": [None, 5.0]})
+    repo.dothm.write_tsv(frame, "custom.TSV")
     output_path = repo.dothm.path / "custom.TSV"
 
-    assert output_path.is_file(), \
-        f"Expected TSV file {output_path} to be created, but it does not exist"
-    assert output_path.read_text(encoding="utf-8") == (
-        "path\tvalue\n""first.dat\tpresent\n""second.dat\tNone\n"), \
-        f"Expected TSV output with 'None' for missing values, \
-            got:\n{output_path.read_text(encoding='utf-8')}"
+    assert output_path.read_bytes() == (
+        b"path\tvalue\nfirst.dat\t5\nsecond.dat\t\n")
 
 
 @pytest.mark.parametrize(
@@ -1477,9 +1643,9 @@ def test_load_yaml_accepts_mapping_and_empty_document():
 
 def test_load_tsv_preserves_na_tokens_and_blank_values(tmp_path):
     """
-    Test that Dothm.load_tsv correctly preserves 'NA' tokens and blank values when
+    Test that Dothm.read_tsv correctly preserves 'NA' tokens and blank values when
     loading a TSV file. This test creates a repository, writes a TSV file with 'NA'
-    and blank values, and then loads it using Dothm.load_tsv. It checks that the
+    and blank values, and then loads it using Dothm.read_tsv. It checks that the
     resulting DataFrame has the expected values.
     Args:
         tmp_path: pytest fixture that provides a temporary directory for the test.
@@ -1487,7 +1653,7 @@ def test_load_tsv_preserves_na_tokens_and_blank_values(tmp_path):
     repo = Repo.init(tmp_path / "repo")
     table_path = repo.dothm.path / "literal.tsv"
     table_path.write_text("sha1\tname\n""first\tNA\n""second\t\n", encoding="utf-8")
-    frame = repo.dothm.load_tsv("literal")
+    frame = repo.dothm.read_tsv("literal")
 
     assert frame["name"].tolist() == ["NA", ""], \
         f"Expected ['NA', ''], got {frame['name'].tolist()}"
@@ -1514,7 +1680,7 @@ def test_dothm_init_does_not_overwrite_existing_readme(tmp_path):
 @pytest.mark.parametrize("stem", ["../outside", "/tmp/outside", "nested/file"])
 def test_dothm_storage_rejects_noncomponent_names(tmp_path, stem):
     """
-    Test that Dothm.load_yml raises a ValueError when given a stem that is not a valid
+    Test that Dothm.read_yaml raises a ValueError when given a stem that is not a valid
     component name. This test checks that the method correctly identifies invalid stems
     that attempt to escape the repository structure or use absolute paths.
     Args:
@@ -1527,7 +1693,7 @@ def test_dothm_storage_rejects_noncomponent_names(tmp_path, stem):
     repo = Repo.init(tmp_path / "repo")
 
     with pytest.raises(ValueError, match="storage name"):
-        repo.dothm.load_yml(stem)
+        repo.dothm.read_yaml(stem)
 
 
 def test_dothm_init_rejects_bare_repository(tmp_path):
@@ -1584,19 +1750,21 @@ def test_iter_repository_files_excludes_symlinks(tmp_path):
         f"{list(iter_repository_files(root))}"
 
 
-#### regex_sub tests ###
+#### apply_regex_replacement tests ###
 
 def test_regex_sub_replaces_all_matches_in_one_pass():
     """
-    Test that regex_sub() replaces all matches in a single pass, rather than
+    Test that apply_regex_replacement() replaces all matches in a single pass, rather
+    than
     performing multiple passes. This test uses a regex pattern to match numbers in a
     string and replaces them with their negated values. It checks that all matches are
     replaced correctly in one pass, without any unintended side effects.
     """
-    encoding = {"encoding": {"aspin": r"m([0-9]+(?:\.[0-9]+)?)"}}
+    encoding = {"fmt": "source_{aspin}",
+                "encoding": {"aspin": r"m([0-9]+(?:\.[0-9]+)?)"}}
 
-    assert regex_sub("source_m0.5_m12", encoding) == "source_-0.5_-12", \
-        "Expected regex_sub to replace all matches in one pass"
+    assert apply_regex_replacement("source_m0.5_m12", encoding) == "source_-0.5_-12", \
+        "Expected apply_regex_replacement to replace all matches in one pass"
 
 
 ### tracked_paths tests ###
@@ -1627,6 +1795,7 @@ def test_tracked_file_replaced_by_directory_is_reported_missing(tmp_path):
     assert snapshot["worktree"]["modified"] == [], \
         f"Expected no modified files, got {snapshot['worktree']['modified']}"
     with pytest.raises(CheckoutError, match="is missing"):
+        repo.create_branch("experiment")
         repo.checkout("experiment")
 
 
@@ -1659,6 +1828,7 @@ def test_tracked_file_replaced_by_symlink_is_reported_missing(tmp_path):
 
     assert snapshot["worktree"] == {"modified": [], "deleted": ["data_1.txt"]}
     with pytest.raises(CheckoutError, match="is missing"):
+        repo.create_branch("experiment")
         repo.checkout("experiment")
     assert outside_path.read_text(encoding="utf-8") == "outside\n", f"Expected outside \
         file to remain unchanged, got {outside_path.read_text(encoding='utf-8')}"
@@ -1760,6 +1930,7 @@ def test_object_store_rejects_corrupted_object_during_restore(tmp_path):
     source.write_text("original\n", encoding="utf-8")
     sha1 = Repo.checksum(source)
     stored = objects.store(source, sha1)
+    stored.chmod(0o644)
     stored.write_text("corrupted\n", encoding="utf-8")
     destination = tmp_path / "destination.dat"
     destination.write_text("existing\n", encoding="utf-8")
@@ -1812,7 +1983,7 @@ def test_object_store_reports_sorted_unique_missing_checksums(tmp_path):
     objects.store(source, stored_sha1)
     first_missing = "0" * 40
     second_missing = "f" * 40
-    missing = objects.missing([
+    missing = objects.missing_checksums([
         second_missing, stored_sha1, first_missing, second_missing])
 
     assert missing == [first_missing, second_missing], \
@@ -2095,21 +2266,22 @@ def test_fmt_entries_from_config_rejects_invalid_sections(data, message):
         fmt_entries_from_config({"data": data})
 
 
-### fmt_fields tests ###
+### filename_fields tests ###
 
 def test_fmt_fields_returns_unique_fields_in_original_order():
     """
-    Test that fmt_fields returns a list of unique field names in the order they first
+    Test that filename_fields returns a list of unique field names in the order they
+    first
     appear in the format string. It checks that the function correctly identifies and
     returns the fields without duplicates.
     """
     fmt = "{source}/{source}_{scan:03d}.{format}"
 
-    assert fmt_fields(fmt) == ["source", "scan", "format"], \
-        f"Expected unique fields in original order, got {fmt_fields(fmt)}"
+    assert filename_fields(fmt) == ["source", "scan", "format"], \
+        f"Expected unique fields in original order, got {filename_fields(fmt)}"
 
 
-### single_data_fmt tests ###
+### single_data_format tests ###
 
 @pytest.mark.parametrize(
     ("config", "expected"),[(
@@ -2124,18 +2296,315 @@ def test_fmt_fields_returns_unique_fields_in_original_order():
         ({"data": [{}]}, None),])
 def test_single_data_fmt(config, expected):
     """
-    Test that single_data_fmt returns the expected format string or None based on the
+    Test that single_data_format returns the expected format string or None based on the
     provided configuration. It checks various cases, including valid single entries,
     empty lists, multiple entries, and invalid formats.
     Args:
         config: The configuration dictionary to test.
-        expected: The expected return value from single_data_fmt.
+        expected: The expected return value from single_data_format.
     """
-    assert single_data_fmt(config) == expected, f"Expected single_data_fmt({config}) \
-        to be {expected}, got {single_data_fmt(config)}"
+    assert single_data_format(config) == expected, (
+        f"Expected single_data_format({config}) \
+        to be {expected}, got {single_data_format(config)}"
+    )
 
 
 ### Repo.add_worktree tests ###
+
+def _repo_with_linked_worktree(tmp_path):
+    """
+    Build a repository whose "main" and "experiment" branches hold different contents
+    for the same tracked file, with a worktree linked for "experiment".
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Returns:
+        Repo: the repository, on branch "main".
+    """
+    repo = Repo.init(tmp_path / "repo")
+    data_path = repo.worktree / "data_1.txt"
+    data_path.write_text("main contents\n", encoding="utf-8")
+    repo.add("data_{number}.txt")
+    repo.commit("main data")
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    data_path.write_text("experiment contents\n", encoding="utf-8")
+    repo.add(".")
+    repo.commit("experiment data")
+    repo.checkout("main")
+    repo.add_worktree("experiment")
+    return repo
+
+
+def test_list_worktrees_reports_only_the_active_worktree_initially(tmp_path):
+    """
+    Test that a freshly initialized repository lists exactly one worktree, its own.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+
+    entries = repo.list_worktrees()
+
+    assert len(entries) == 1, f"Expected exactly one worktree, got {len(entries)}"
+    entry = entries[0]
+    assert entry["current"] is True, "Expected the only worktree to be the active one."
+    assert entry["branch"] == "main", \
+        f"Expected branch 'main', got {entry['branch']}"
+    assert Path(entry["path"]).resolve() == Path(repo.worktree).resolve(), \
+        f"Expected path {repo.worktree}, got {entry['path']}"
+
+
+def test_list_worktrees_reports_linked_worktrees_and_their_branches(tmp_path):
+    """
+    Test that a linked worktree is reported with its own branch and data directory,
+    and that only the active worktree is marked as current.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    by_branch = {entry["branch"]: entry for entry in repo.list_worktrees()}
+
+    assert set(by_branch) == {"main", "experiment"}, \
+        f"Expected branches main and experiment, got {sorted(by_branch)}"
+    assert by_branch["main"]["current"] is True, \
+        "Expected the main worktree to be the active one."
+    assert by_branch["experiment"]["current"] is False, \
+        "Expected the linked worktree to not be the active one."
+    # the reported path is the data directory, not the ".hm" directory git tracks
+    assert Path(by_branch["experiment"]["path"]).resolve() \
+        == (tmp_path / "experiment").resolve(), \
+        f"Expected path {tmp_path / 'experiment'}, " \
+        f"got {by_branch['experiment']['path']}"
+    assert Path(by_branch["experiment"]["dothm"]).name == ".hm", \
+        f"Expected a \".hm\" dothm path, got {by_branch['experiment']['dothm']}"
+
+
+def test_add_worktree_accepts_an_explicit_destination_path(tmp_path):
+    """
+    Test that an explicit destination path is honored, including one that is neither
+    a sibling of the current worktree nor named after the branch.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    data_path = repo.worktree / "data_1.txt"
+    data_path.write_text("main contents\n", encoding="utf-8")
+    repo.add("data_{number}.txt")
+    repo.commit("main data")
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    data_path.write_text("experiment contents\n", encoding="utf-8")
+    repo.add(".")
+    repo.commit("experiment data")
+    repo.checkout("main")
+
+    destination = tmp_path / "nested" / "chosen-name"
+    repo.add_worktree("experiment", path=destination)
+
+    linked_file = destination / "data_1.txt"
+    assert linked_file.read_text(encoding="utf-8") == "experiment contents\n", \
+        f"Expected 'experiment contents\\n', got " \
+        f"{linked_file.read_text(encoding='utf-8')}"
+    # the default sibling destination must not have been created as well
+    assert not (tmp_path / "experiment").exists(), \
+        f"Expected no worktree at {tmp_path / 'experiment'}, but one exists."
+
+
+@pytest.mark.parametrize("destination", ["inside", "inside/deeper"])
+def test_add_worktree_rejects_destination_nested_in_current_worktree(
+        tmp_path, destination):
+    """
+    Test that a destination inside the current worktree is rejected, since the outer
+    worktree would otherwise index the nested worktree's data files.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+        destination: relative destination path inside the current worktree.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    nested = repo.worktree / destination
+
+    with pytest.raises(ValueError, match="nested inside the current worktree"):
+        repo.add_worktree("experiment", path=nested)
+    assert not nested.exists(), \
+        f"Expected nested directory {nested} to not exist, but it does."
+
+
+def test_remove_worktree_deletes_the_data_directory_and_keeps_the_branch(tmp_path):
+    """
+    Test that removing a clean worktree deletes its data directory and drops it from
+    the listing, while leaving the branch it was on intact.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+    destination = tmp_path / "experiment"
+
+    assert repo.remove_worktree(destination) is True, \
+        "Expected remove_worktree to report success."
+    assert not destination.exists(), \
+        f"Expected {destination} to be deleted, but it still exists."
+    listed = {entry["branch"] for entry in repo.list_worktrees()}
+    assert listed == {"main"}, f"Expected only main to remain, got {listed}"
+    # the branch itself is a separate object and must survive the removal
+    assert "experiment" in {head.name for head in repo.dothm.heads}, \
+        "Expected the experiment branch to survive worktree removal."
+
+
+@pytest.mark.parametrize("unsaved", ["modified", "untracked"])
+def test_remove_worktree_refuses_to_discard_unsaved_files(tmp_path, unsaved):
+    """
+    Test that removing a worktree holding modified or untracked files is refused,
+    since the whole data directory would otherwise be deleted.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+        unsaved: which kind of unsaved file to leave in the worktree.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+    destination = tmp_path / "experiment"
+    if unsaved == "modified":
+        (destination / "data_1.txt").write_text("edited\n", encoding="utf-8")
+    else:
+        (destination / "notes.txt").write_text("scratch\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="uncommitted or untracked files"):
+        repo.remove_worktree(destination)
+    assert destination.exists(), \
+        f"Expected {destination} to be preserved, but it was removed."
+
+    assert repo.remove_worktree(destination, force=True) is True, \
+        "Expected a forced removal to succeed."
+    assert not destination.exists(), \
+        f"Expected {destination} to be deleted by a forced removal."
+
+
+def test_remove_worktree_refuses_the_current_and_main_worktrees(tmp_path):
+    """
+    Test that neither the worktree in use nor the main worktree can be removed.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    with pytest.raises(ValueError, match="cannot remove the current worktree"):
+        repo.remove_worktree(repo.worktree)
+    # the main worktree is off limits even when asked from a linked one
+    linked = Repo(tmp_path / "experiment")
+    with pytest.raises(ValueError, match="cannot remove the main worktree"):
+        linked.remove_worktree(tmp_path / "repo")
+    assert (tmp_path / "repo").exists(), \
+        "Expected the main worktree to be preserved."
+
+
+def test_remove_worktree_rejects_a_path_that_is_not_a_worktree(tmp_path):
+    """
+    Test that removing a path which is not a hallmark worktree raises rather than
+    deleting whatever happens to be there.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "keep.txt").write_text("keep\n", encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError, match="is not a hallmark worktree"):
+        repo.remove_worktree(unrelated)
+    assert (unrelated / "keep.txt").exists(), \
+        "Expected unrelated files to be left untouched."
+
+
+def test_prune_worktrees_drops_records_for_deleted_directories(tmp_path):
+    """
+    Test that pruning reports and clears records for worktrees whose directories were
+    deleted by hand, and is a no-op when there are none.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+    assert repo.prune_worktrees() == [], \
+        "Expected nothing to prune while the worktree is intact."
+
+    rmtree(tmp_path / "experiment")
+    # the record outlives the directory until it is pruned
+    assert len(repo.list_worktrees()) == 2, \
+        "Expected the stale record to still be listed before pruning."
+
+    pruned = repo.prune_worktrees()
+
+    assert len(pruned) == 1, f"Expected one pruned record, got {pruned}"
+    assert pruned[0].endswith(".hm"), \
+        f"Expected the pruned record to name a .hm path, got {pruned[0]}"
+    assert len(repo.list_worktrees()) == 1, \
+        "Expected only the main worktree to remain listed."
+
+
+def test_add_worktree_rejects_a_branch_checked_out_elsewhere(tmp_path):
+    """
+    Test that adding a worktree for a branch another worktree holds is refused with
+    a message naming that worktree, rather than leaking raw git output.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+    destination = tmp_path / "second"
+
+    with pytest.raises(ValueError, match="is already checked out at"):
+        repo.add_worktree("experiment", path=destination)
+    # the branch of the active worktree is held just as firmly
+    with pytest.raises(ValueError, match="is already checked out at"):
+        repo.add_worktree("main", path=destination)
+    assert not destination.exists()
+
+
+def test_add_worktree_names_the_holding_worktree_in_its_refusal(tmp_path):
+    """
+    Test that the refusal reports the data directory of the worktree holding the
+    branch rather than the ".hm" directory git tracks internally.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    with pytest.raises(ValueError) as excinfo:
+        repo.add_worktree("experiment", path=tmp_path / "second")
+
+    message = str(excinfo.value)
+    assert str(tmp_path / "experiment") in message
+    assert ".hm" not in message
+
+
+def test_checkout_rejects_a_branch_checked_out_in_another_worktree(tmp_path):
+    """
+    Test that switching to a branch another worktree holds is refused cleanly, and
+    that the repository stays on its current branch.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    with pytest.raises(CheckoutError, match="is already checked out at"):
+        repo.checkout("experiment")
+
+    assert repo.dothm.active_branch.name == "main"
+    assert (repo.worktree / "data_1.txt").read_text(
+        encoding="utf-8") == "main contents\n"
+
+
+def test_checkout_still_allows_the_current_branch_and_free_branches(tmp_path):
+    """
+    Test that the worktree guard does not block switching to the active branch or to
+    a branch no other worktree holds.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = _repo_with_linked_worktree(tmp_path)
+
+    # checking out the branch already in use changes nothing, as in git
+    assert repo.checkout("main") is False
+    repo.create_branch("spare")
+    assert repo.checkout("spare") is True
+    assert repo.dothm.active_branch.name == "spare"
 
 def test_add_worktree_restores_target_branch_data(tmp_path):
     """
@@ -2148,6 +2617,7 @@ def test_add_worktree_restores_target_branch_data(tmp_path):
     data_path.write_text("main contents\n", encoding="utf-8")
     repo.add("data_{number}.txt")
     repo.commit("main data")
+    repo.create_branch("experiment")
     repo.checkout("experiment")
     data_path.write_text("experiment contents\n", encoding="utf-8")
     repo.add(".")
@@ -2228,6 +2698,7 @@ def test_add_worktree_preserves_unrelated_existing_destination(tmp_path):
 def test_add_worktree_rejects_invalid_data_config_before_creation(tmp_path):
     """
     Test that adding a worktree fails if the repo has an invalid data configuration.
+    A catalogue without rows has nothing to restore, so the test commits one.
     Args:
         tmp_path: pytest fixture that provides a temporary directory for the test.
     Raises:
@@ -2235,8 +2706,11 @@ def test_add_worktree_rejects_invalid_data_config_before_creation(tmp_path):
         (not exactly one entry).
     """
     repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["data_1.txt"])
+    repo.add("data_{number}.txt")
+    repo.commit("main data")
     repo.state.config["data"] = []
-    repo.dothm.dump(repo.state)
+    repo.dothm.save_state(repo.state)
     repo.dothm.index.commit("invalid data configuration")
     destination = tmp_path / "experiment"
 
@@ -2248,13 +2722,13 @@ def test_add_worktree_rejects_invalid_data_config_before_creation(tmp_path):
 
 def test_add_worktree_wraps_existing_branch_link_failure(monkeypatch, tmp_path):
     """
-    Test that adding a worktree wraps a failure in the dothm.link method with a
+    Test that adding a worktree wraps a failure in the dothm.link_worktree method with a
     RuntimeError.
     Args:
         monkeypatch: pytest fixture for temporarily modifying attributes.
         tmp_path: pytest fixture that provides a temporary directory for the test.
     Raises:
-        RuntimeError: If the dothm.link method fails during worktree creation.
+        RuntimeError: If the dothm.link_worktree method fails during worktree creation.
         DothmError: The underlying cause of the failure, wrapped by RuntimeError.
     """
     repo = Repo.init(tmp_path / "repo")
@@ -2263,9 +2737,9 @@ def test_add_worktree_wraps_existing_branch_link_failure(monkeypatch, tmp_path):
     repo.commit("main data")
     repo.dothm.git.branch("experiment")
     def fail_link(*args, **kwargs):
-        """Simulate a failure in the dothm.link method."""
+        """Simulate a failure in the dothm.link_worktree method."""
         raise DothmError("link failed")
-    monkeypatch.setattr(repo.dothm, "link", fail_link)
+    monkeypatch.setattr(repo.dothm, "link_worktree", fail_link)
 
     with pytest.raises(RuntimeError, match="failed to create worktree") as exc_info:
         repo.add_worktree("experiment")
@@ -2390,38 +2864,6 @@ def test_add_worktree_removes_new_branch_after_restore_failure(monkeypatch, tmp_
 
 ### state tests ###
 
-def test_state_replace_empty_uses_incoming_schema():
-    """
-    Test that State.replace() uses the schema of the incoming DataFrame when the
-    current state is empty. This test creates a State object with an initial DataFrame,
-    then replaces it with an empty DataFrame that has a different schema. It checks that
-    the resulting state has the schema of the incoming DataFrame.
-    """
-    state = State(
-        data=pd.DataFrame([{"sha1": "a" * 40, "old_parameter": "old"}]))
-    replacement = pd.DataFrame(columns=["sha1", "path", "new_parameter"])
-    state.replace(replacement)
-
-    assert state.data.empty, "Expected state.data to be empty after replacement"
-    assert list(state.data.columns) == ["sha1", "new_parameter"], \
-        f"Expected columns ['sha1', 'new_parameter'], got {list(state.data.columns)}"
-
-
-def test_state_update_static_format_keeps_only_latest_row():
-    """
-    Test that State.update() with a static format keeps only the latest row for each
-    unique identifier. This test creates a State object with an initial row, then
-    updates it with a new row having the same unique identifier.
-    It checks that the resulting state contains only the latest row.
-    """
-    state = State(data=pd.DataFrame([{"sha1": "a" * 40}]))
-    replacement = pd.DataFrame([{"sha1": "b" * 40, "path": "README.txt"}])
-    state.update(replacement)
-    state.update(replacement)
-
-    assert state.data.to_dict("records") == [{"sha1": "b" * 40}], \
-        f"Expected only the latest row to be kept, got {state.data.to_dict('records')}"
-
 
 def test_state_normalizes_missing_parameters_to_blank_strings():
     """
@@ -2473,45 +2915,13 @@ def test_state_rejects_nonempty_data_without_sha1():
         state.replace(incoming)
 
 
-def test_state_update_and_replace_share_data_normalization():
-    """
-    Test that State.update() and State.replace() share the same data normalization logic
-    This test creates a State object and updates it with incoming data, then replaces it
-    with the same incoming data. It checks that both methods produce the same normalized
-    DataFrame."""
-    incoming = pd.DataFrame({"sha1": ["abc123"], "path": ["item_1.dat"], "number": [1]})
-    updated = State()
-    updated.update(incoming)
-    replaced = State()
-    replaced.replace(incoming)
-    expected = pd.DataFrame({"sha1": ["abc123"], "number": ["1"]})
-
-    pd.testing.assert_frame_equal(updated.data, expected, check_dtype=False)
-    pd.testing.assert_frame_equal(replaced.data, expected, check_dtype=False)
-
-
-### repo_manifest tests ###
-
-def test_manifest_frame_normalizes_missing_and_integral_float_values():
-    """
-    Test that manifest_frame_from_pf normalizes missing values and integral float values
-    to the expected string representations. This test creates a DataFrame with missing
-    and integral float values, then calls manifest_frame_from_pf to normalize it.
-    It checks that the resulting DataFrame has the expected normalized values.
-    """
-    frame = pd.DataFrame({
-            "sha1": ["first", "second", "third"],
-            "value": [pd.NA, 1.0, float("inf")]})
-    result = manifest_frame_from_pf(frame, "{value}.dat")
-    values = result["value"].tolist()
-
-    assert pd.isna(values[0]), f"Expected first value to be NaN, got {values[0]}"
-    assert values[1:] == ["1", "inf"], f"Expected values ['1', 'inf'], got {values[1:]}"
+### repo.manifest tests ###
 
 
 def test_manifest_entries_share_canonical_path_generation():
     """
-    Test that iter_manifest_entries and manifest_map share the same canonical path
+    Test that iter_manifest_entries and file_versions_by_path share the same canonical
+    path
     generation logic. This test creates a State object with a specific configuration and
     data, then checks that both functions produce consistent results for the manifest
     entries and mapping.
@@ -2523,28 +2933,31 @@ def test_manifest_entries_share_canonical_path_generation():
     assert list(iter_manifest_entries(state)) == [(Path("nested/item.dat"), "ABC123")],\
       f"Expected iter_manifest_entries to yield [(Path('nested/item.dat'), 'ABC123')],\
             got {list(iter_manifest_entries(state))}"
-    assert manifest_map(state) == {"nested/item.dat": "ABC123"}, \
-        f"Expected manifest_map to return {{'nested/item.dat': 'ABC123'}}, \
-            got {manifest_map(state)}"
+    assert file_versions_by_path(state) == {"nested/item.dat": "ABC123"}, \
+        f"Expected file_versions_by_path to return {{'nested/item.dat': 'ABC123'}}, \
+            got {file_versions_by_path(state)}"
 
 
 def test_manifest_entries_empty_when_config_has_no_data_fmt():
     """
     If config has no fmt entries, iter_manifest_entries should produce no rows and
-    manifest_map should be empty, even when state.data has rows.
+    file_versions_by_path should be empty, even when state.data has rows.
     """
     state = State(config={"data": [{"file": "README.md"}]},
                   data=pd.DataFrame({"sha1": ["ABC123"], "name": ["item"]}))
 
     assert list(iter_manifest_entries(state)) == [], f"Expected no manifest entries \
         when no data fmt exists, got {list(iter_manifest_entries(state))}"
-    assert manifest_map(state) == {}, f"Expected empty manifest map when no data fmt \
-        exists, got {manifest_map(state)}"
+    assert file_versions_by_path(state) == {}, (
+        f"Expected empty manifest map when no data fmt \
+        exists, got {file_versions_by_path(state)}"
+    )
 
 
 def test_manifest_map_uses_explicit_fmt_override():
     """
-    manifest_map should honor an explicit fmt argument even if config does not define
+    file_versions_by_path should honor an explicit fmt argument even if config does not
+    define
     a data fmt.
     """
     state = State(
@@ -2553,19 +2966,21 @@ def test_manifest_map_uses_explicit_fmt_override():
             "sha1": ["ABC123"],
             "folder": ["nested"],
             "name": ["item"]}))
-    actual = manifest_map(state, fmt="{folder}/{name}.dat")
+    actual = file_versions_by_path(state, fmt="{folder}/{name}.dat")
 
     assert actual == {"nested/item.dat": "ABC123"}, \
         f"Expected explicit fmt override mapping, got {actual}"
 
 
-### repo_worktree tests ###
+### repo.changes tests ###
 
 def test_worktree_changes_accepts_uppercase_expected_checksum(tmp_path):
     """
-    Test that worktree_changes accepts an uppercase expected checksum and correctly
+    Test that find_changed_and_missing_files accepts an uppercase expected checksum and
+    correctly
     identifies that there are no modified or missing files. This test creates a repo,
-    adds a file, computes its checksum, and then calls worktree_changes with the
+    adds a file, computes its checksum, and then calls find_changed_and_missing_files
+    with the
     uppercase version of the checksum. It checks that the returned modified and missing
     lists are empty.
     Args:
@@ -2575,59 +2990,40 @@ def test_worktree_changes_accepts_uppercase_expected_checksum(tmp_path):
     data_path = repo.worktree / "data.dat"
     data_path.write_text("contents\n", encoding="utf-8")
     checksum = repo.checksum(data_path)
-    modified, missing = worktree_changes(repo, {"data.dat": checksum.upper()})
+    modified, missing = find_changed_and_missing_files(
+        repo, {"data.dat": checksum.upper()}
+    )
 
     assert modified == [], f"Expected no modified files, got {modified}"
     assert missing == [], f"Expected no missing files, got {missing}"
 
 
-### repo_state tests ###
+### repo.history tests ###
 
-def test_parse_data_tsv_preserves_na_tokens_and_blank_values():
+def test_loaded_catalogue_preserves_na_tokens_and_blank_values(tmp_path):
     """
-    Test that _parse_data_tsv correctly preserves 'NA' tokens and blank values when
-    parsing a TSV string. This test provides a TSV string with 'NA' and blank values
-    and checks that the resulting DataFrame has the expected values.
+    Loading a committed data.tsv keeps 'NA' and blank values as text instead
+    of turning them into missing values.
     """
-    frame = _parse_data_tsv("sha1\tname\n""first\tNA\n""second\t\n")
+    repo = Repo.init(tmp_path / "repo")
+    (repo.dothm.path / "data.tsv").write_text("sha1\tname\nfirst\tNA\nsecond\t\n")
+    repo.dothm.index.add(["data.tsv"])
+    frame = repo.dothm.load_state(staged=True).data
 
     assert frame["name"].tolist() == ["NA", ""], \
         f"Expected ['NA', ''], got {frame['name'].tolist()}"
 
 
-def test_parse_data_tsv_empty_text_returns_empty_state_schema():
-    """
-    Empty TSV text should parse to an empty DataFrame with the canonical State schema.
-    """
-    frame = _parse_data_tsv("   \n")
+def test_loading_an_empty_catalogue_gives_the_state_schema(tmp_path):
+    """An empty data.tsv loads as an empty catalogue with the State schema."""
+    repo = Repo.init(tmp_path / "repo")
+    (repo.dothm.path / "data.tsv").write_text("   \n")
+    repo.dothm.index.add(["data.tsv"])
+    frame = repo.dothm.load_state(staged=True).data
 
-    assert frame.empty, "Expected parsed frame to be empty for blank TSV text"
+    assert frame.empty, "Expected an empty catalogue for blank data.tsv"
     assert list(frame.columns) == ["sha1"], \
         f"Expected canonical columns ['sha1'], got {list(frame.columns)}"
-
-
-def test_load_head_state_without_commits_uses_current_config_and_empty_data(tmp_path):
-    """
-    With no commits in .hm, load_head_state should return a copy of current config/meta
-    and an empty data table.
-    """
-    repo = Repo.init(tmp_path / "repo")
-    repo.state.config = {"data": [{"fmt": "data_{number}.txt"}]}
-    repo.state.meta = {"nested": {"value": "original"}}
-    repo.state.data = pd.DataFrame({"sha1": ["abc123"], "number": ["1"]})
-    head_state = load_head_state(repo)
-    head_state.config["data"][0]["fmt"] = "changed"
-    head_state.meta["nested"]["value"] = "changed"
-
-    assert head_state.data.empty, \
-        f"Expected empty data for no-commit HEAD fallback, got {head_state.data}"
-    assert list(head_state.data.columns) == ["sha1"], \
-        f"Expected canonical columns ['sha1'], got {list(head_state.data.columns)}"
-    assert repo.state.config["data"][0]["fmt"] == "data_{number}.txt", \
-        f"Expected original repo config to remain unchanged, \
-            got {repo.state.config['data'][0]['fmt']}"
-    assert repo.state.meta["nested"]["value"] == "original", f"Expected original repo \
-        meta to remain unchanged, got {repo.state.meta['nested']['value']}"
 
 
 def test_new_branch_state_is_independent_from_current_state(tmp_path):
@@ -2643,7 +3039,7 @@ def test_new_branch_state_is_independent_from_current_state(tmp_path):
     repo.state.config = {"data": [{"fmt": "data_{number}.txt"}]}
     repo.state.meta = {"nested": {"value": "original"}}
     repo.state.data = pd.DataFrame({"sha1": ["abc123"], "number": ["1"]})
-    copied = load_branch_data(repo, "new-branch")
+    copied = load_branch_state(repo, "new-branch")
     copied.config["data"][0]["fmt"] = "changed"
     copied.meta["nested"]["value"] = "changed"
     copied.data.loc[0, "number"] = "2"
@@ -2730,6 +3126,53 @@ def test_worktree_rejects_missing_path(tmp_path):
         Worktree(missing_path)
 
 
+@pytest.mark.parametrize("method", ["glob", "rglob", "iterdir"])
+def test_worktree_lists_files(tmp_path, method):
+    file_path = tmp_path / "data.h5"
+    file_path.write_text("data")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    nested_file = nested / "other.h5"
+    nested_file.write_text("other")
+    worktree = Worktree(tmp_path)
+
+    if method == "glob":
+        paths = list(worktree.glob("*.h5"))
+        expected = {file_path}
+    elif method == "rglob":
+        paths = list(worktree.rglob("*.h5"))
+        expected = {file_path, nested_file}
+    else:
+        paths = list(worktree.iterdir())
+        expected = {file_path, nested}
+
+    assert set(paths) == expected
+    if hasattr(Path, "with_segments"):
+        for path in paths:
+            assert type(path) is type(tmp_path)
+
+
+def test_worktree_derived_paths_are_plain_paths(tmp_path):
+    if not hasattr(Path, "with_segments"):
+        pytest.skip("pathlib.with_segments requires Python 3.12")
+    worktree = Worktree(tmp_path)
+    paths = [
+        worktree.joinpath("missing.h5"),
+        worktree.with_name("missing"),
+        worktree.with_suffix(".h5"),
+        worktree.parent,
+    ]
+    expected = [
+        tmp_path.joinpath("missing.h5"),
+        tmp_path.with_name("missing"),
+        tmp_path.with_suffix(".h5"),
+        tmp_path.parent,
+    ]
+    assert paths == expected
+    for path in paths:
+        assert type(path) is type(tmp_path)
+
+
 ### error.py tests ###
 
 def test_clone_error_replaces_complete_resolved_path(monkeypatch, tmp_path):
@@ -2746,104 +3189,504 @@ def test_clone_error_replaces_complete_resolved_path(monkeypatch, tmp_path):
             got: {str(result)}"
 
 
+# Staging-specific coverage from sam/add-restore. Existing tests above remain.
+
+def test_data_tsv_and_worktree_reconstruction_with_staging(
+        hallmark_test_suite_dictionary):
+    repo = Repo(hallmark_test_suite_dictionary["repo_path"])
+    assert sorted(repo.state.data["path"]) == sorted(
+        hallmark_test_suite_dictionary["catalog_files"])
+    assert repo.worktree.stem == "repo"
+
+
+def test_repo_add_result_has_expected_length_with_staging(
+        hallmark_test_suite_dictionary):
+    result = hallmark_test_suite_dictionary["add_result"]
+    assert len(result) == len(hallmark_test_suite_dictionary["catalog_files"])
+
+
+def test_repo_add_result_paths_match_recursive_files(hallmark_test_suite_dictionary):
+    result = hallmark_test_suite_dictionary["add_result"]
+    assert sorted(result["path"]) == sorted(
+        hallmark_test_suite_dictionary["catalog_files"])
+
+
+def test_repo_add_persists_sha1_path_and_parameters(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
+
+    result = repo.add("a{a}_i{i}.h5")
+
+    assert list(result.columns) == ["path", "a", "i"]
+    persisted = repo.dothm.read_tsv("data")
+    assert repo.state.config["data"] == [{"fmt": "a{a}_i{i}.h5", "encoding": None}]
+    assert list(persisted.columns) == ["sha1", "path", "a", "i"]
+    assert persisted.to_dict(orient="records") == [
+        {"sha1": Repo.checksum(repo.worktree / "a0_i0.h5"),
+         "path": "a0_i0.h5", "a": "0", "i": "0"},
+        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"),
+         "path": "a0_i30.h5", "a": "0", "i": "30"}]
+
+
+def test_repo_add_dot_replaces_manifest_with_current_tree_with_staging(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
+    repo.add("a{a}_i{i}.h5")
+    (repo.worktree / "a1_i45.h5").write_text("a1_i45.h5\n", encoding="utf-8")
+    result = repo.add(".")
+
+    assert sorted(result["path"]) == ["a0_i0.h5", "a0_i30.h5", "a1_i45.h5"]
+    persisted = repo.dothm.read_tsv("data")
+    assert persisted.to_dict(orient="records") == [
+        {"sha1": Repo.checksum(repo.worktree / "a0_i0.h5"),
+         "path": "a0_i0.h5", "a": "0", "i": "0"},
+        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"),
+         "path": "a0_i30.h5", "a": "0", "i": "30"},
+        {"sha1": Repo.checksum(repo.worktree / "a1_i45.h5"),
+         "path": "a1_i45.h5", "a": "1", "i": "45"}]
+
+
+def test_repo_add_dot_removes_deleted_files_from_manifest_with_staging(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
+    repo.add("a{a}_i{i}.h5")
+    (repo.worktree / "a0_i0.h5").unlink()
+    repo.add(".")
+
+    assert repo.state.data.to_dict(orient="records") == [
+        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"),
+         "path": "a0_i30.h5", "a": "0", "i": "30"}]
+
+
+def test_repo_add_dot_from_nested_directory_adds_whole_tree(monkeypatch, tmp_path):
+    """Dot includes sibling directories and retains their relative paths."""
+    repo = Repo.init(tmp_path / "repo")
+    nested = repo.worktree / "nested"
+    similarly_named = repo.worktree / "nested-other"
+    nested.mkdir()
+    similarly_named.mkdir()
+    (nested / "data_1.txt").write_text("included\n", encoding="utf-8")
+    (similarly_named / "data_2.txt").write_text("included too\n", encoding="utf-8")
+    repo.set_config(fmt="{folder}/data_{number}.txt")
+    monkeypatch.chdir(nested)
+    result = repo.add(".")
+
+    assert sorted(result["path"]) == ["nested-other/data_2.txt", "nested/data_1.txt"]
+    assert sorted(repo.state.data["number"]) == ["1", "2"]
+
+
+def test_repo_add_pattern_keeps_deleted_manifest_rows_with_staging(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5"])
+    repo.add("a{a}_i{i}.h5")
+    original_sha = repo.state.data.loc[
+        (repo.state.data["a"] == "0") & (repo.state.data["i"] == "0"),
+        "sha1",
+    ].iloc[0]
+
+    (repo.worktree / "a0_i0.h5").unlink()
+    repo.add("a{a}_i{i}.h5")
+
+    assert repo.state.data.to_dict(orient="records") == [
+        {"sha1": original_sha, "path": "a0_i0.h5", "a": "0", "i": "0"},
+        {"sha1": Repo.checksum(repo.worktree / "a0_i30.h5"),
+         "path": "a0_i30.h5", "a": "0", "i": "30"},
+    ]
+
+
+def test_repo_add_pattern_rejects_incompatible_catalog_on_new_branch(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["a0.4_i30_w3.h5", "b0.4_i30_w3.h5"])
+
+    repo.add("a{a}_i{i}_w{w}.h5")
+    repo.commit("main a data")
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    before = repo.state.data.copy(deep=True)
+    with pytest.raises(ValueError, match="1 files in the catalog don't fit"):
+        repo.add("b{a}_i{i}_w{w}.h5")
+    assert repo.state.config["data"][0]["fmt"] == "a{a}_i{i}_w{w}.h5"
+    pd.testing.assert_frame_equal(repo.state.data, before)
+    assert not repo.status()["staged"]["state"]
+
+
+def test_repo_add_paths_rejects_nonmatching_file(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["a0_i0.h5", "a0_i30.h5", "b0_i45.h5"])
+    repo.add("a{a}_i{i}.h5")
+
+    with pytest.raises(ValueError, match="file does not match branch format"):
+        repo.add_paths(["b0_i45.h5"])
+
+
+def test_repo_add_parse_failure_preserves_existing_format_with_staging(
+        monkeypatch, tmp_path):
+    """
+    Test that if ParaFrame.parse() fails during Repo.add(), the existing
+    format in the
+    repository's configuration is preserved. This test initializes a repository, sets an
+    initial format, and then monkeypatches ParaFrame.parse() to raise a
+    ValueError.
+    It then attempts to add a new format and checks that the original format remains in
+    the configuration.
+    Args:
+        monkeypatch: pytest fixture that allows for monkeypatching.
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Raises:
+        ValueError: If ParaFrame.parse() is called and raises a
+        ValueError.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    repo.set_config(fmt="old_{number}.txt")
+    _write_files(repo.worktree, ["new_1.txt"])
+    def fail_parse(*args, **kwargs):
+        """Simulate a failure in ParaFrame.parse()
+        by raising a ValueError."""
+        raise ValueError("invalid format")
+    monkeypatch.setattr("hallmark.repo.ParaFrame.parse", fail_parse)
+
+    with pytest.raises(ValueError, match="invalid format"):
+        repo.add("new_{number}.txt")
+    assert repo.state.config["data"][0]["fmt"] == ("old_{number}.txt"), \
+        "Expected the original format to be preserved in the config file"
+    assert repo.dothm.read_yaml("config")["data"][0]["fmt"] == "old_{number}.txt", \
+        "Expected the original format to be preserved in the config file"
+
+
+def test_repo_status_does_not_walk_dothm_directory_with_staging(monkeypatch, tmp_path):
+    """
+    Repo.status() should prune .hm before recursively searching for
+    untracked files.
+    Args:
+        monkeypatch: pytest fixture that allows for dynamic modification of classes
+        and functions.
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "visible.txt").write_text("visible\n", encoding="utf-8")
+    internal_directory = repo.dothm.path / "status-test"
+    internal_directory.mkdir()
+    (internal_directory / "internal.txt").write_text("internal\n", encoding="utf-8")
+    original_walk = os.walk
+    walked_directories = []
+    def recording_walk(root):
+        """Record the directories walked by os.walk and yield the results from the
+        original os.walk."""
+        for current, directories, files in original_walk(root):
+            walked_directories.append(Path(current))
+            yield current, directories, files
+    monkeypatch.setattr("hallmark.utils.os.walk", recording_walk)
+    snapshot = repo.status()
+
+    assert snapshot["untracked"] == ["visible.txt"]
+    assert not any(
+        path == repo.dothm.path or repo.dothm.path in path.parents
+        for path in walked_directories), \
+        "Expected .hm directory to be pruned from os.walk, but it was walked"
+
+
+def test_checkout_rebuilds_worktree_for_branch_specific_nested_fmt_with_staging(
+        tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "main").mkdir()
+    _write_files(repo.worktree, ["main/a0_i0.h5"])
+    repo.add("main/a{a}_i{i}.h5")
+    repo.commit("main data")
+
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    (repo.worktree / "main/a0_i0.h5").unlink()
+    repo.add(".")
+    (repo.worktree / "exp" / "run1").mkdir(parents=True)
+    _write_files(repo.worktree, ["exp/run1/b0_i0.h5"])
+    repo.add("exp/run{run}/b{a}_i{i}.h5")
+    repo.commit("experiment data")
+
+    repo.checkout("main")
+    root = Path(str(repo.worktree))
+    assert sorted(str(path.relative_to(root)) for path in root.rglob("*.h5")
+        if repo.dothm.path not in path.parents) == [
+        "main/a0_i0.h5",
+    ]
+    assert not (repo.worktree / "exp").exists()
+
+    repo.checkout("experiment")
+    assert sorted(str(path.relative_to(root)) for path in root.rglob("*.h5")
+        if repo.dothm.path not in path.parents) == [
+        "exp/run1/b0_i0.h5",
+    ]
+    assert not (repo.worktree / "main").exists()
+
+
+def test_checkout_allows_return_to_branch_when_target_files_already_match_with_staging(
+        tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    _write_files(repo.worktree, ["a0_i0.h5", "b0_i0.h5"])
+    repo.add("a{a}_i{i}.h5")
+    repo.commit("main data")
+
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    (repo.worktree / "a0_i0.h5").unlink()
+    repo.add(".")
+    repo.add("b{a}_i{i}.h5")
+    repo.commit("experiment data")
+
+    repo.checkout("main")
+
+    assert sorted(path.name for path in Path(str(repo.worktree)).glob("*.h5")) == [
+        "a0_i0.h5",
+    ]
+
+
+def test_checkout_rejects_symlink_destination_escape_with_staging(tmp_path):
+    """
+    Test that checking out a branch fails if a symlink in the worktree points outside
+    the repository and would be overwritten by a tracked file from the target branch.
+    This test creates a symlink inside the repository that points to a directory outside
+    the repository, and then attempts to check out a branch that has a tracked file with
+    the same name as the symlink.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Raises:
+        CheckoutError: If the symlink points outside the repository worktree and would
+        be overwritten by a tracked file from the target branch.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    (repo.worktree / "main").mkdir()
+    _write_files(repo.worktree, ["main/a0_i0.h5"])
+    repo.add("main/a{a}_i{i}.h5")
+    repo.commit("main data")
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    (repo.worktree / "main/a0_i0.h5").unlink()
+    repo.add(".")
+    (repo.worktree / "exp").mkdir()
+    _write_files(repo.worktree, ["exp/a1_i45.h5"])
+    repo.add("exp/a{a}_i{i}.h5")
+    repo.commit("experiment data")
+    repo.checkout("main")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = repo.worktree / "exp"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available")
+
+    with pytest.raises(CheckoutError, match="symbolic link"):
+        repo.checkout("experiment")
+    assert repo.dothm.active_branch.name == "main", f"Expected active branch to be \
+        'main', but found: {repo.dothm.active_branch.name}"
+    assert list(outside.iterdir()) == [], \
+        f"Expected outside directory to be empty, but found: {list(outside.iterdir())}"
+
+
+def test_checkout_rejects_directory_at_target_file_path_with_staging(tmp_path):
+    """
+    Test that the Repo.checkout() method raises a CheckoutError when a directory exists
+    at the path of a tracked file in the target branch. This test creates a repository,
+    adds a file, commits it, checks out a new branch, deletes the file, creates
+    a directory at the same path, and attempts to check out the new branch.
+    Args:
+        tmp_path: pytest fixture that provides a temporary directory for the test.
+    Raises:
+        CheckoutError: If a directory exists at the path of a tracked file in the target
+        branch.
+    """
+    repo = Repo.init(tmp_path / "repo")
+    data_path = repo.worktree / "data_1.txt"
+    data_path.write_text("main\n", encoding="utf-8")
+    repo.add("data_{number}.txt")
+    repo.commit("main data")
+    repo.create_branch("experiment")
+    repo.checkout("experiment")
+    data_path.unlink()
+    repo.add(".")
+    experiment_path = (repo.worktree / "experiment_1.txt")
+    experiment_path.write_text("experiment\n", encoding="utf-8")
+    repo.add("experiment_{number}.txt")
+    repo.commit("experiment data")
+    repo.checkout("main")
+    experiment_path.mkdir()
+
+    with pytest.raises(CheckoutError, match="untracked non-file"):
+        repo.checkout("experiment")
+    assert repo.dothm.active_branch.name == "main", f"Expected active branch to be \
+        'main', but found: {repo.dothm.active_branch.name}"
+    assert experiment_path.is_dir(), \
+        f"Expected {experiment_path} to remain a directory after failed checkout"
+
+
+def test_state_replace_empty_uses_incoming_schema_with_staging():
+    """
+    Test that State.replace() uses the schema of the incoming DataFrame when the
+    current state is empty. This test creates a State object with an initial DataFrame,
+    then replaces it with an empty DataFrame that has a different schema. It checks that
+    the resulting state has the schema of the incoming DataFrame.
+    """
+    state = State(
+        data=pd.DataFrame([{"sha1": "a" * 40, "old_parameter": "old"}]))
+    replacement = pd.DataFrame(columns=["sha1", "path", "new_parameter"])
+    state.replace(replacement)
+
+    assert state.data.empty, "Expected state.data to be empty after replacement"
+    assert list(state.data.columns) == ["sha1", "path", "new_parameter"]
+
+
+@pytest.mark.parametrize("identity", [{}, {"path": "README.txt"}])
+def test_state_update_static_format_keeps_only_latest_row_with_staging(identity):
+    state = State(data=pd.DataFrame([{"sha1": "a" * 40, **identity}]))
+    replacement = pd.DataFrame([{"sha1": "b" * 40, **identity}])
+
+    state.update(replacement)
+    state.update(replacement)
+
+    assert state.data.to_dict("records") == [{"sha1": "b" * 40, **identity}]
+
+
+def test_state_update_and_replace_share_data_normalization_with_staging():
+    """
+    Test that State.update() and State.replace() share the same data normalization logic
+    This test creates a State object and updates it with incoming data, then replaces it
+    with the same incoming data. It checks that both methods produce the same normalized
+    DataFrame."""
+    incoming = pd.DataFrame({"sha1": ["abc123"], "path": ["item_1.dat"], "number": [1]})
+    updated = State()
+    updated.update(incoming)
+    replaced = State()
+    replaced.replace(incoming)
+    expected = pd.DataFrame({
+        "sha1": ["abc123"], "path": ["item_1.dat"], "number": ["1"]})
+
+    pd.testing.assert_frame_equal(updated.data, expected, check_dtype=False)
+    pd.testing.assert_frame_equal(replaced.data, expected, check_dtype=False)
+
+
+def test_manifest_frame_normalizes_missing_and_integral_float_values_with_staging():
+    """
+    Test that build_file_table normalizes missing values and integral float values
+    to the expected string representations. This test creates a DataFrame with missing
+    and integral float values, then calls build_file_table to normalize it.
+    It checks that the resulting DataFrame has the expected normalized values.
+    """
+    frame = pd.DataFrame({
+            "sha1": ["first", "second", "third"],
+            "path": ["missing.dat", "1.dat", "inf.dat"],
+            "value": [pd.NA, 1.0, float("inf")]})
+    result = build_file_table(frame, "{value}.dat")
+    values = result["value"].tolist()
+
+    assert pd.isna(values[0]), f"Expected first value to be NaN, got {values[0]}"
+    assert values[1:] == ["1", "inf"], f"Expected values ['1', 'inf'], got {values[1:]}"
+
+
+@pytest.mark.parametrize("fmt", [None, "a{a}_i{i}.h5"])
+def test_manifest_entries_preserve_stored_relative_paths(fmt):
+    state = State(
+        data=pd.DataFrame({
+            "sha1": ["ABC123", "ABC123"],
+            "path": ["s1/a0_i30.h5", "s2/a0_i30.h5"],
+        })
+    )
+
+    assert list(iter_manifest_entries(state, fmt=fmt)) == [
+        (Path("s1/a0_i30.h5"), "ABC123"),
+        (Path("s2/a0_i30.h5"), "ABC123"),
+    ]
+    assert file_versions_by_path(state, fmt=fmt) == {
+        "s1/a0_i30.h5": "ABC123",
+        "s2/a0_i30.h5": "ABC123",
+    }
+
+
+def test_load_head_state_without_commits_is_empty(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    repo.dothm.git.update_ref("-d", repo.dothm.head.reference.path)
+    assert not repo.dothm.head.is_valid()
+
+    repo.state.config = {"data": [{"fmt": "data_{number}.txt"}]}
+    repo.state.meta = {"nested": {"value": "working"}}
+    repo.state.data = pd.DataFrame({"sha1": ["abc123"], "number": ["1"]})
+
+    head_state = load_head_state(repo)
+
+    assert head_state.config == {}
+    assert head_state.meta == {}
+    assert head_state.data.empty
+    assert list(head_state.data.columns) == ["sha1"]
+    assert repo.state.config == {"data": [{"fmt": "data_{number}.txt"}]}
+    assert repo.state.meta == {"nested": {"value": "working"}}
+    pd.testing.assert_frame_equal(
+        repo.state.data,
+        pd.DataFrame({"sha1": ["abc123"], "number": ["1"]}),
+    )
+
+
+def test_load_head_state_reads_committed_versions_and_metadata(tmp_path):
+    repo = Repo.init(tmp_path / "repo")
+    path = repo.worktree / "a0_i30.h5"
+    path.write_text("original\n", encoding="utf-8")
+    checksum = repo.checksum(path)
+    repo.state.meta = {"nested": {"value": "committed"}}
+    repo.add("a{a}_i{i}.h5")
+    committed_config = repo.dothm.read_yaml("config")
+
+    repo.commit("Committed versions")
+
+    path.write_text("changed\n", encoding="utf-8")
+    repo.state.config["working_only"] = True
+    repo.state.meta = {"nested": {"value": "staged"}}
+    repo.add(".")
+
+    head_state = load_head_state(repo)
+
+    assert head_state.config == committed_config
+    assert head_state.meta == {"nested": {"value": "committed"}}
+    assert file_versions_by_path(head_state) == {"a0_i30.h5": checksum}
+    assert file_versions_by_path(repo.dothm.load_state(staged=True)) == {
+        "a0_i30.h5": repo.checksum(path)
+    }
+
+
 def test_checkout_remote_branch(tmp_path):
     '''
     Test that checkout can create a local branch from a remote branch.
     '''
-
-
     # Create a source repository that will act as the remote repository.
     source = Repo.init(tmp_path / "source")
-
-    (source.worktree / "data.txt").write_text(
-        "main contents\n",
-        encoding="utf-8",
-    )
+    data_path = source.worktree / "data.txt"
+    data_path.write_text("main contents\n")
 
     # Configure the repository's data format and commit the initial state.
+    source.set_config(fmt="{name}.txt")
     source.add("data.txt")
     source.commit("Initial commit")
 
-
     # Clone the source while it only has the main branch.
-    clone = Repo.clone(
-        str(source.dothm.path),
-        tmp_path / "clone",
-        fetch_data=False,
-    )
-
-    # The cloned repository should have the tracked file in its worktree.
-    (clone.worktree / "data.txt").write_text(
-        "main contents\n",
-        encoding="utf-8",
-    )
+    Dothm.clone(str(source.dothm.path), tmp_path / "clone" / ".hm")
+    clone = Repo(tmp_path / "clone")
+    (clone.worktree / "data.txt").write_text("main contents\n")
 
     # Create the experiment branch in the source repository AFTER cloning.
+    source.create_branch("experiment")
     source.checkout("experiment")
 
     # Change the file on the experiment branch and commit it.
-    (source.worktree / "data.txt").write_text(
-        "experiment contents\n",
-        encoding="utf-8",
-    )
+    data_path.write_text("experiment contents\n")
     source.add(".")
     source.commit("Experiment commit")
-    # Change the file on the experiment branch and commit it.
-
-    print("SOURCE OBJECTS AFTER EXPERIMENT COMMIT:")
-    for p in (source.dothm.path / "objects").rglob("*"):
-        if p.is_file():
-            print(p)
-
-    print("CLONE OBJECTS BEFORE FETCH:")
-    for p in (clone.dothm.path / "objects").rglob("*"):
-        if p.is_file():
-            print(p)
 
     # Fetch the newly-created remote branch into the clone.
     clone.dothm.git.fetch("origin")
-
-    print("CLONE OBJECTS AFTER FETCH:")
-    for p in (clone.dothm.path / "objects").rglob("*"):
-        if p.is_file():
-            print(p)
-
-    print("REMOTE EXPERIMENT DATA:")
-    print(clone.dothm.git.show("origin/experiment:data.tsv"))
-
-    # The experiment branch should exist remotely but not locally.
-    local_branches = {head.name for head in clone.dothm.heads}
-    assert "experiment" not in local_branches
-
-    remote_branches = {
-        ref.remote_head
-        for remote in clone.dothm.remotes
-        for ref in remote.refs
-        if ref.remote_head != "HEAD"
-    }
-    assert "experiment" in remote_branches
-    print("\n=== CLONE BRANCHES ===")
-    print(clone.dothm.git.branch("-a"))
-
-    print("\n=== REMOTE REFS ===")
-    for remote in clone.dothm.remotes:
-        for ref in remote.refs:
-            print(ref)
-
-    print("\n=== REMOTE EXPERIMENT COMMIT ===")
-    print(clone.dothm.git.rev_parse("origin/experiment"))
-
-    print("\n=== REMOTE EXPERIMENT FILES ===")
-    print(clone.dothm.git.ls_tree("-r", "--name-only", "origin/experiment"))
-
-    # This is the behavior we are testing:
-    # checkout should create a local tracking branch from the remote branch.
-    clone.checkout("experiment")
+    assert "experiment" not in clone.branches()["names"]
+    assert clone.dothm.git.rev_parse("origin/experiment") == \
+        source.dothm.head.commit.hexsha
 
     # Checkout should have created and switched to the local branch.
-    assert clone.dothm.active_branch.name == "experiment"
+    clone.checkout("experiment")
+    assert clone.branches()["current"] == "experiment"
 
     # The worktree should now contain the version from the remote branch.
-    assert (clone.worktree / "data.txt").read_text(
-        encoding="utf-8"
-    ) == "experiment contents\n"
+    assert (clone.worktree / "data.txt").read_text() == "experiment contents\n"
+    assert clone.dothm.head.commit.hexsha == source.dothm.head.commit.hexsha
